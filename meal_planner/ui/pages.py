@@ -11,7 +11,7 @@ from sqlmodel import select
 from ..database import get_session
 from ..models import DietPlan, MealGroup, PatientAssignment, PatientGuidance, User
 from ..seed import create_patient_plan
-from ..services.auth import AuthError, assign_patient, authenticate, create_user
+from ..services.auth import AuthError, assign_patient, authenticate, create_user, update_profile
 from ..services.catalog import (
     CatalogError, bulk_update_options, create_group, create_option, delete_group, delete_option,
     update_group, update_option,
@@ -21,7 +21,10 @@ from ..services.guidance import (
     GuidanceError, completed_guidance_ids, delete_guidance, guidance_for,
     save_guidance, set_guidance_checkin,
 )
-from ..services.pdf_export import build_weekly_plan_pdf
+from ..services.pdf_export import (
+    build_formula_pdf, build_grocery_pdf, build_guidance_pdf,
+    build_meals_pdf, build_weekly_plan_pdf,
+)
 from ..services.planner import (
     aggregate_groceries, assign_meal, meals_in_week, meals_on_day, remove_meal, week_start,
 )
@@ -73,6 +76,26 @@ def grouped_meal_items(meal) -> list[tuple[str, list]]:
     return groups
 
 
+def formula_summary(groups: list[MealGroup]) -> str:
+    required = [group.name for group in groups if group.required]
+    optional = [group.name for group in groups if not group.required]
+    summary = " + ".join(required) if required else "No required groups"
+    if optional:
+        summary += " + " + " / ".join(optional) + " (optional)"
+    return summary
+
+
+def plan_groups(session, plan_id: int) -> list[MealGroup]:
+    groups = list(session.exec(
+        select(MealGroup).where(MealGroup.plan_id == plan_id).order_by(
+            MealGroup.meal_type, MealGroup.sort_order
+        )
+    ).all())
+    for group in groups:
+        _ = group.options
+    return groups
+
+
 def notify_error(error: Exception) -> None:
     ui.notify(str(error), type="negative", position="top")
 
@@ -120,9 +143,25 @@ def plan_pdf_download(token: str) -> Response:
         meals = meals_in_week(session, plan.id, request.start)
         groceries = aggregate_groceries(meals)
         guidance = guidance_for(session, plan.id)
-        content = build_weekly_plan_pdf(plan, request.start, meals, groceries, guidance)
+        groups = plan_groups(session, plan.id)
+        builders = {
+            "complete": lambda: build_weekly_plan_pdf(
+                plan, request.start, meals, groceries, guidance
+            ),
+            "meals": lambda: build_meals_pdf(plan, request.start, meals),
+            "formula": lambda: build_formula_pdf(plan, groups),
+            "wellness": lambda: build_guidance_pdf(plan, guidance),
+            "groceries": lambda: build_grocery_pdf(plan, request.start, groceries),
+        }
+        if request.kind not in builders:
+            raise HTTPException(status_code=404, detail="Unknown PDF document.")
+        content = builders[request.kind]()
     safe_name = re.sub(r"[^A-Za-z0-9_-]+", "-", plan.patient_name).strip("-") or "patient"
-    filename = f"{safe_name}-meal-plan-{request.start:%Y-%m-%d}.pdf"
+    labels = {
+        "complete": "complete-plan", "meals": "planned-meals", "formula": "diet-formula",
+        "wellness": "exercise-and-advice", "groceries": "grocery-list",
+    }
+    filename = f"{safe_name}-{labels[request.kind]}-{request.start:%Y-%m-%d}.pdf"
     return Response(
         content=content,
         media_type="application/pdf",
@@ -130,13 +169,24 @@ def plan_pdf_download(token: str) -> Response:
     )
 
 
-def pdf_action_buttons(plan: DietPlan, user: User, start: date) -> None:
-    token = register_pdf_export(plan.id, user.id, start)
+def pdf_action_buttons(
+    plan: DietPlan,
+    user: User,
+    start: date,
+    kind: str = "complete",
+    download_label: str = "Download PDF",
+    share_label: str = "Share / AirDrop",
+) -> None:
+    token = register_pdf_export(plan.id, user.id, start, kind)
     url = f"/api/plan-pdf/{token}"
     safe_name = re.sub(r"[^A-Za-z0-9_-]+", "-", plan.patient_name).strip("-") or "patient"
-    filename = f"{safe_name}-meal-plan-{start:%Y-%m-%d}.pdf"
+    labels = {
+        "complete": "complete-plan", "meals": "planned-meals", "formula": "diet-formula",
+        "wellness": "exercise-and-advice", "groceries": "grocery-list",
+    }
+    filename = f"{safe_name}-{labels[kind]}-{start:%Y-%m-%d}.pdf"
     ui.button(
-        "Download PDF", icon="picture_as_pdf",
+        download_label, icon="picture_as_pdf",
         on_click=lambda: ui.download(url, filename),
     ).props("outline no-caps")
     share_script = f"""async () => {{
@@ -162,7 +212,7 @@ def pdf_action_buttons(plan: DietPlan, user: User, start: date) -> None:
             alert('Could not open the share sheet. Please use Download PDF instead.');
         }}
     }}"""
-    ui.button("Share / AirDrop", icon="ios_share").props("unelevated no-caps").on(
+    ui.button(share_label, icon="ios_share").props("unelevated no-caps").on(
         "click", js_handler=share_script
     )
 
@@ -235,18 +285,42 @@ def profile_page() -> None:
     if not user:
         return
     apply_theme()
-    shell(user.role, "Your profile", "Account identity and access are controlled here.", user)
+    shell(user.role, "Your profile", "Update your name, sign-in email, or temporary password.", user)
     with ui.column().classes("page-shell pb-14"):
         with ui.card().classes("app-card w-full max-w-2xl p-6"):
-            ui.label(user.full_name).classes("text-2xl font-black")
-            ui.label(user.email).classes("subtle")
-            ui.badge(user.role.title()).props("outline color=primary").classes("mt-2")
+            ui.badge(user.role.title()).props("outline color=primary")
+            name = ui.input("Full name", value=user.full_name).props("outlined").classes("w-full mt-3")
+            email = ui.input("Email", value=user.email).props("type=email outlined").classes("w-full")
+            current_password = ui.input(
+                "Current password", password=True, password_toggle_button=True,
+            ).props("outlined").classes("w-full")
+            new_password = ui.input(
+                "New password (optional)", password=True, password_toggle_button=True,
+            ).props("outlined").classes("w-full")
+            ui.label("Temporary local passwords should be changed before sharing access.").classes("text-xs subtle")
+
+            def save_profile() -> None:
+                try:
+                    with get_session() as session:
+                        saved = update_profile(
+                            session, user.id, email.value or "", name.value or "",
+                            current_password.value or "", new_password.value or "",
+                        )
+                    current_password.value = ""
+                    new_password.value = ""
+                    ui.notify("Profile updated", type="positive", position="top")
+                    if saved.full_name != user.full_name:
+                        ui.navigate.to("/profile")
+                except AuthError as error:
+                    notify_error(error)
+
+            ui.button("Save profile", icon="save", on_click=save_profile).props("unelevated no-caps").classes("self-start mt-2")
 
             def logout() -> None:
                 app.storage.user.clear()
                 ui.navigate.to("/login")
 
-            ui.button("Sign out", icon="logout", on_click=logout).props("outline no-caps").classes("mt-5 self-start")
+            ui.button("Sign out", icon="logout", on_click=logout).props("outline no-caps").classes("mt-3 self-start")
 
 
 @ui.page("/today")
@@ -325,6 +399,13 @@ def today_page() -> None:
             meals = meals_on_day(session, plan.id, day)
             guidance = guidance_for(session, plan.id)
             completed = completed_guidance_ids(session, plan.id, day)
+            all_groups = plan_groups(session, plan.id)
+        formula_by_meal = {
+            meal_type: formula_summary([
+                group for group in all_groups if group.meal_type == meal_type
+            ])
+            for meal_type in MEAL_TYPES
+        }
         meal_count = len(meals)
         completed_count = len(completed)
         with ui.column().classes("page-shell gap-5 pb-14"):
@@ -372,6 +453,9 @@ def today_page() -> None:
                                     ui.label("Complete formula" if meal else "Not planned yet").classes("text-xs subtle")
                             if meal:
                                 ui.badge("On plan").props("color=positive")
+                        with ui.element("div").classes("w-full rounded-xl bg-white/80 border border-indigo-100 p-3 mt-3"):
+                            ui.label("YOUR FORMULA").classes("text-[10px] tracking-wider text-indigo-600 font-black")
+                            ui.label(formula_by_meal[meal_type]).classes("text-sm font-bold leading-snug")
                         if not meal:
                             empty_state("restaurant", "Choose your meal", "Generate a full-portion suggestion that follows every required group.")
                             ui.button(
@@ -434,6 +518,101 @@ def today_page() -> None:
                         pdf_action_buttons(plan, user, week_start(day))
                 ui.label("Share opens the device share sheet when supported, including AirDrop on compatible Apple devices.").classes("text-xs subtle")
     today_dashboard()
+
+
+@ui.page("/plan")
+def patient_plan_page() -> None:
+    user = require_role("patient")
+    if not user:
+        return
+    apply_theme()
+    shell(
+        "plan", "My plan and documents",
+        "See the formula behind every meal, every approved amount, and focused files you can download or share.",
+        user,
+    )
+    with get_session() as session:
+        plan = active_plan_for(session, user.id)
+        groups = plan_groups(session, plan.id) if plan else []
+    if not plan:
+        with ui.card().classes("app-card page-shell p-6"):
+            empty_state("hourglass_top", "Your plan is not ready yet", "Your nutritionist can create your personal formulas and quantities.")
+        return
+
+    start = week_start()
+    with ui.column().classes("page-shell gap-6 pb-14"):
+        with ui.card().classes("app-card w-full p-6 bg-gradient-to-br from-indigo-50 via-white to-teal-50"):
+            with ui.row().classes("w-full items-start justify-between gap-5 flex-wrap"):
+                with ui.column().classes("gap-1 max-w-3xl"):
+                    ui.label(plan.name).classes("text-2xl font-black")
+                    ui.label("Assigned individually to you. Each full amount below is one approved equivalent.").classes("subtle")
+                    if plan.plan_note:
+                        with ui.row().classes("items-start gap-2 mt-2 rounded-xl bg-white/80 border border-indigo-100 p-3"):
+                            ui.icon("info", size="20px").classes("text-indigo-600")
+                            ui.label(plan.plan_note).classes("text-sm font-semibold")
+                with ui.row().classes("gap-2"):
+                    if plan.energy_kcal:
+                        with ui.column().classes("metric px-4 py-3 gap-0 min-w-28 text-center"):
+                            ui.label(f"{plan.energy_kcal:g}").classes("text-2xl font-black text-indigo-700")
+                            ui.label("kcal plan").classes("text-xs subtle")
+                    if plan.protein_g_per_kg:
+                        with ui.column().classes("metric px-4 py-3 gap-0 min-w-28 text-center"):
+                            ui.label(f"{plan.protein_g_per_kg:g} g/kg").classes("text-2xl font-black text-teal-700")
+                            ui.label("protein").classes("text-xs subtle")
+
+        with ui.column().classes("w-full gap-3"):
+            ui.label("Meal formulas").classes("text-2xl font-black")
+            ui.label("One full option from each required group makes a complete meal. Mixed recipes are valid only when fractions inside that group add to exactly one.").classes("subtle max-w-4xl")
+            with ui.grid(columns=3).classes("w-full gap-4 max-lg:grid-cols-1"):
+                for meal_type in MEAL_TYPES:
+                    meal_groups = [group for group in groups if group.meal_type == meal_type]
+                    with ui.card().classes("app-card w-full p-5"):
+                        with ui.row().classes("items-center gap-2"):
+                            ui.icon(
+                                {"breakfast": "wb_sunny", "lunch": "light_mode", "dinner": "nights_stay"}[meal_type],
+                                size="24px",
+                            ).classes("text-indigo-600")
+                            ui.label(meal_type.title()).classes("text-xl font-black")
+                        with ui.element("div").classes("w-full rounded-xl bg-indigo-50 border border-indigo-100 p-3 my-3"):
+                            ui.label("FORMULA").classes("text-[10px] tracking-wider text-indigo-600 font-black")
+                            ui.label(formula_summary(meal_groups)).classes("text-sm font-bold leading-snug")
+                        if not meal_groups:
+                            empty_state("rule", "No formula yet", "Your nutritionist can add meal groups and amounts.")
+                        for group in meal_groups:
+                            with ui.expansion(
+                                group.name,
+                                caption=("Required - choose 1 full equivalent" if group.required else "Optional - use the full prescribed amount"),
+                                icon="check_circle" if group.required else "add_circle_outline",
+                            ).classes("w-full rounded-xl bg-slate-50"):
+                                for option in group.options:
+                                    with ui.row().classes("food-row w-full justify-between items-center gap-2 py-2"):
+                                        ui.label(option.name).classes("font-semibold")
+                                        ui.badge(f"{option.quantity:g} {option.unit}").props("outline color=primary")
+
+        with ui.column().classes("w-full gap-3"):
+            ui.label("Document library").classes("text-2xl font-black")
+            ui.label("Use one focused file for the job, or the complete plan when you want everything together. Share uses the device share sheet and can include AirDrop on compatible Apple devices.").classes("subtle max-w-4xl")
+            documents = (
+                ("meals", "Planned meals", "calendar_month", "The selected week's meals, food groups, and exact amounts."),
+                ("formula", "Diet formula and options", "rule", "Every approved group, option, and full prescribed quantity."),
+                ("wellness", "Exercise and advice", "fitness_center", "Assigned training, practical instructions, and reminders."),
+                ("groceries", "Grocery list", "shopping_cart", "Exact totals calculated from the selected week's planned meals."),
+                ("complete", "Complete plan", "library_books", "Meals, groceries, exercises, and advice in one file."),
+            )
+            with ui.grid(columns=2).classes("w-full gap-4 max-md:grid-cols-1"):
+                for kind, title, icon, detail in documents:
+                    with ui.card().classes("app-card w-full p-5"):
+                        with ui.row().classes("items-start gap-3"):
+                            with ui.element("div").classes("h-11 w-11 rounded-xl bg-indigo-50 text-indigo-700 flex items-center justify-center shrink-0"):
+                                ui.icon(icon, size="23px")
+                            with ui.column().classes("gap-1 grow"):
+                                ui.label(title).classes("text-lg font-black")
+                                ui.label(detail).classes("text-sm subtle")
+                        with ui.row().classes("gap-2 mt-4 flex-wrap"):
+                            pdf_action_buttons(
+                                plan, user, start, kind=kind,
+                                download_label="Download", share_label="Share / AirDrop",
+                            )
 
 
 @ui.page("/wellness")

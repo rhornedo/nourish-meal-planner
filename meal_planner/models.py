@@ -13,6 +13,9 @@ class DietPlan(SQLModel, table=True):
     active: bool = True
     is_template: bool = False
     seed_version: int = 0
+    energy_kcal: Optional[int] = None
+    protein_g_per_kg: Optional[float] = None
+    plan_note: str = ""
     groups: list["MealGroup"] = Relationship(back_populates="plan", cascade_delete=True)
 
 

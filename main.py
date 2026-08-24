@@ -4,6 +4,7 @@ import os
 from nicegui import run, ui
 
 from meal_planner.database import create_db_and_tables, get_session
+from meal_planner.clinic_seed import ensure_clinic_profiles
 from meal_planner.seed import seed_database
 from meal_planner.ui import pages  # noqa: F401
 
@@ -25,6 +26,7 @@ run.setup = _setup_execution_pool
 create_db_and_tables()
 with get_session() as session:
     seed_database(session)
+    ensure_clinic_profiles(session)
 
 ui.run(
     title="MealPlan",

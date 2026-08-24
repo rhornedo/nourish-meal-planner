@@ -18,7 +18,7 @@ from reportlab.platypus import (
     TableStyle,
 )
 
-from ..models import DietPlan, PatientGuidance, PlannedMeal
+from ..models import DietPlan, MealGroup, PatientGuidance, PlannedMeal
 
 
 INDIGO = colors.HexColor("#4F46E5")
@@ -116,6 +116,9 @@ def build_weekly_plan_pdf(
             styles["subtitle"],
         ),
     ]
+    overview = _plan_overview(plan, styles, doc.width)
+    if overview:
+        story.extend([overview, Spacer(1, 4 * mm)])
     planned_days = len({meal.planned_date for meal in meals})
     summary = Table(
         [[
@@ -256,3 +259,289 @@ def build_weekly_plan_pdf(
     ])
     doc.build(story, onFirstPage=header_footer, onLaterPages=header_footer)
     return buffer.getvalue()
+
+
+def _split_styles() -> dict[str, ParagraphStyle]:
+    base = getSampleStyleSheet()
+    return {
+        "title": ParagraphStyle(
+            "SplitTitle", parent=base["Title"], fontName="Helvetica-Bold",
+            fontSize=24, leading=29, textColor=INK, alignment=TA_LEFT, spaceAfter=4,
+        ),
+        "subtitle": ParagraphStyle(
+            "SplitSubtitle", parent=base["Normal"], fontSize=10, leading=14,
+            textColor=MUTED, spaceAfter=12,
+        ),
+        "section": ParagraphStyle(
+            "SplitSection", parent=base["Heading2"], fontName="Helvetica-Bold",
+            fontSize=15, leading=19, textColor=INK, spaceBefore=10, spaceAfter=7,
+        ),
+        "day": ParagraphStyle(
+            "SplitDay", parent=base["Heading3"], fontName="Helvetica-Bold",
+            fontSize=11, leading=14, textColor=INDIGO, spaceAfter=5,
+        ),
+        "body": ParagraphStyle(
+            "SplitBody", parent=base["BodyText"], fontSize=8.5, leading=11,
+            textColor=INK,
+        ),
+        "small": ParagraphStyle(
+            "SplitSmall", parent=base["BodyText"], fontSize=7.5, leading=10,
+            textColor=MUTED,
+        ),
+        "white": ParagraphStyle(
+            "SplitWhite", parent=base["BodyText"], fontName="Helvetica-Bold",
+            fontSize=8.5, leading=11, textColor=colors.white, alignment=TA_CENTER,
+        ),
+    }
+
+
+def _plan_overview(plan: DietPlan, styles: dict[str, ParagraphStyle], width: float):
+    details = []
+    if plan.energy_kcal:
+        details.append(f"{plan.energy_kcal:g} kcal")
+    if plan.protein_g_per_kg:
+        details.append(f"{plan.protein_g_per_kg:g} g/kg protein")
+    if plan.plan_note:
+        details.append(plan.plan_note)
+    if not details:
+        return None
+    table = Table([[_paragraph(" | ".join(details), styles["body"])]], colWidths=[width])
+    table.setStyle(TableStyle([
+        ("BACKGROUND", (0, 0), (-1, -1), PALE),
+        ("BOX", (0, 0), (-1, -1), 0.7, LINE),
+        ("LEFTPADDING", (0, 0), (-1, -1), 9),
+        ("RIGHTPADDING", (0, 0), (-1, -1), 9),
+        ("TOPPADDING", (0, 0), (-1, -1), 7),
+        ("BOTTOMPADDING", (0, 0), (-1, -1), 7),
+    ]))
+    return table
+
+
+def _render_split_document(
+    plan: DietPlan,
+    title: str,
+    subtitle: str,
+    elements: list,
+) -> bytes:
+    buffer = BytesIO()
+    doc = SimpleDocTemplate(
+        buffer,
+        pagesize=A4,
+        rightMargin=16 * mm,
+        leftMargin=16 * mm,
+        topMargin=20 * mm,
+        bottomMargin=18 * mm,
+        title=f"{plan.patient_name} - {title}",
+        author="Nourish Plan",
+    )
+    styles = _split_styles()
+
+    def header_footer(canvas, document) -> None:
+        canvas.saveState()
+        canvas.resetTransforms()
+        width, height = A4
+        canvas.setStrokeColor(LINE)
+        canvas.line(16 * mm, height - 13 * mm, width - 16 * mm, height - 13 * mm)
+        canvas.setFont("Helvetica-Bold", 8)
+        canvas.setFillColor(INDIGO)
+        canvas.drawString(16 * mm, height - 10 * mm, "NOURISH PLAN")
+        canvas.setFont("Helvetica", 7.5)
+        canvas.setFillColor(MUTED)
+        canvas.drawString(16 * mm, 10 * mm, f"Prepared for {plan.patient_name}")
+        canvas.drawRightString(width - 16 * mm, 10 * mm, f"Page {document.page}")
+        canvas.restoreState()
+
+    story = [
+        Paragraph(escape(title), styles["title"]),
+        Paragraph(f"{escape(plan.patient_name)} | {escape(subtitle)}", styles["subtitle"]),
+    ]
+    overview = _plan_overview(plan, styles, doc.width)
+    if overview:
+        story.extend([overview, Spacer(1, 4 * mm)])
+    story.extend(elements)
+    story.extend([
+        Spacer(1, 7 * mm),
+        Paragraph(
+            "Follow the quantities and guidance assigned by your qualified care professional.",
+            styles["small"],
+        ),
+    ])
+    doc.build(story, onFirstPage=header_footer, onLaterPages=header_footer)
+    return buffer.getvalue()
+
+
+def _meal_formula(groups: list[MealGroup]) -> str:
+    required = [group.name for group in groups if group.required]
+    optional = [group.name for group in groups if not group.required]
+    text = " + ".join(required) if required else "No required groups"
+    if optional:
+        text += " + " + " / ".join(optional) + " (optional)"
+    return text
+
+
+def build_meals_pdf(plan: DietPlan, start: date, meals: list[PlannedMeal]) -> bytes:
+    """Create a focused weekly meals document without groceries or guidance."""
+    styles = _split_styles()
+    elements = [Paragraph("Planned meals", styles["section"])]
+    meal_order = {"breakfast": 0, "lunch": 1, "dinner": 2}
+    for offset in range(7):
+        day = start + timedelta(days=offset)
+        day_meals = sorted(
+            [meal for meal in meals if meal.planned_date == day],
+            key=lambda meal: meal_order.get(meal.meal_type, 99),
+        )
+        block = [Paragraph(f"{day:%A, %B %d}", styles["day"])]
+        if not day_meals:
+            block.append(Paragraph("No meals planned.", styles["small"]))
+        for meal in day_meals:
+            rows = [[
+                Paragraph(meal.meal_type.upper(), styles["white"]),
+                Paragraph("FOOD", styles["white"]),
+                Paragraph("EXACT AMOUNT", styles["white"]),
+            ]]
+            for group_name, items in _grouped_saved_items(meal):
+                rows.append([
+                    _paragraph(group_name, styles["body"]),
+                    _paragraph(", ".join(
+                        f"{_portion(item.portion)} {item.option_name}" for item in items
+                    ), styles["body"]),
+                    _paragraph(", ".join(
+                        f"{_quantity(item.quantity)} {item.unit}" for item in items
+                    ), styles["body"]),
+                ])
+            table = Table(rows, colWidths=[34 * mm, 93 * mm, 49 * mm], repeatRows=1)
+            table.setStyle(_standard_table_style(INDIGO))
+            block.extend([table, Spacer(1, 2.5 * mm)])
+        elements.extend([KeepTogether(block), Spacer(1, 3 * mm)])
+    return _render_split_document(
+        plan,
+        "Your planned meals",
+        f"{start:%B %d, %Y} - {(start + timedelta(days=6)):%B %d, %Y}",
+        elements,
+    )
+
+
+def _grouped_saved_items(meal: PlannedMeal) -> list[tuple[str, list]]:
+    grouped: list[tuple[str, list]] = []
+    by_name: dict[str, list] = {}
+    for item in meal.items:
+        if item.group_name not in by_name:
+            by_name[item.group_name] = []
+            grouped.append((item.group_name, by_name[item.group_name]))
+        by_name[item.group_name].append(item)
+    return grouped
+
+
+def _standard_table_style(header_color=INDIGO) -> TableStyle:
+    return TableStyle([
+        ("BACKGROUND", (0, 0), (-1, 0), header_color),
+        ("BOX", (0, 0), (-1, -1), 0.7, LINE),
+        ("INNERGRID", (0, 1), (-1, -1), 0.4, LINE),
+        ("ROWBACKGROUNDS", (0, 1), (-1, -1), [colors.white, PALE]),
+        ("VALIGN", (0, 0), (-1, -1), "TOP"),
+        ("LEFTPADDING", (0, 0), (-1, -1), 6),
+        ("RIGHTPADDING", (0, 0), (-1, -1), 6),
+        ("TOPPADDING", (0, 0), (-1, -1), 5),
+        ("BOTTOMPADDING", (0, 0), (-1, -1), 5),
+    ])
+
+
+def build_formula_pdf(plan: DietPlan, groups: list[MealGroup]) -> bytes:
+    """Create the patient's complete formula and approved food-options document."""
+    styles = _split_styles()
+    elements = [
+        Paragraph("How to use your formula", styles["section"]),
+        Paragraph(
+            "Choose one full approved option from every required group. For a mixed recipe, fractions within a group must total exactly one full equivalent. Optional groups may be omitted or used at their full prescribed amount.",
+            styles["body"],
+        ),
+        Spacer(1, 3 * mm),
+    ]
+    by_meal: dict[str, list[MealGroup]] = defaultdict(list)
+    for group in groups:
+        by_meal[group.meal_type].append(group)
+    for meal_type in ("breakfast", "lunch", "dinner"):
+        meal_groups = sorted(by_meal.get(meal_type, []), key=lambda group: group.sort_order)
+        if not meal_groups:
+            continue
+        elements.extend([
+            Paragraph(meal_type.title(), styles["section"]),
+            _paragraph(f"Formula: {_meal_formula(meal_groups)}", styles["day"]),
+        ])
+        for group in meal_groups:
+            rows = [[
+                Paragraph(group.name.upper(), styles["white"]),
+                Paragraph("APPROVED OPTION", styles["white"]),
+                Paragraph("FULL AMOUNT", styles["white"]),
+            ]]
+            for option in group.options:
+                rows.append([
+                    _paragraph("Required" if group.required else "Optional", styles["body"]),
+                    _paragraph(option.name, styles["body"]),
+                    _paragraph(f"{_quantity(option.quantity)} {option.unit}", styles["body"]),
+                ])
+            table = Table(rows, colWidths=[34 * mm, 93 * mm, 49 * mm], repeatRows=1)
+            table.setStyle(_standard_table_style(TEAL if not group.required else INDIGO))
+            elements.extend([table, Spacer(1, 3 * mm)])
+    return _render_split_document(
+        plan, "Diet formula and food options", "Exact approved groups and quantities", elements
+    )
+
+
+def build_guidance_pdf(plan: DietPlan, guidance: list[PatientGuidance]) -> bytes:
+    """Create a dedicated exercises, advice, and reminders document."""
+    styles = _split_styles()
+    elements = []
+    for category, title in (("exercise", "Exercise plan"), ("advice", "Advice and reminders")):
+        elements.append(Paragraph(title, styles["section"]))
+        items = [item for item in guidance if item.category == category]
+        if not items:
+            elements.append(Paragraph("Nothing assigned yet.", styles["subtitle"]))
+            continue
+        rows = [[
+            Paragraph("ITEM", styles["white"]),
+            Paragraph("DETAILS", styles["white"]),
+        ]]
+        for item in items:
+            heading = item.title + (f" - {item.schedule}" if item.schedule else "")
+            rows.append([
+                _paragraph(heading, styles["body"]),
+                _paragraph(item.details or "No additional notes.", styles["small"]),
+            ])
+        table = Table(rows, colWidths=[57 * mm, 119 * mm], repeatRows=1)
+        table.setStyle(_standard_table_style(TEAL if category == "exercise" else INDIGO))
+        elements.extend([table, Spacer(1, 4 * mm)])
+    return _render_split_document(
+        plan, "Exercise, advice, and reminders", "Your non-meal care instructions", elements
+    )
+
+
+def build_grocery_pdf(
+    plan: DietPlan, start: date, groceries: list[dict[str, str | float]]
+) -> bytes:
+    """Create a clean shopping-only document for the selected week."""
+    styles = _split_styles()
+    elements = [Paragraph("Exact weekly totals", styles["section"])]
+    if not groceries:
+        elements.append(Paragraph("No grocery items yet. Plan meals first.", styles["subtitle"]))
+    else:
+        rows = [[
+            Paragraph("CHECK", styles["white"]),
+            Paragraph("INGREDIENT", styles["white"]),
+            Paragraph("WEEKLY TOTAL", styles["white"]),
+        ]]
+        for row in groceries:
+            rows.append([
+                Paragraph("[ ]", styles["body"]),
+                _paragraph(str(row["ingredient"]), styles["body"]),
+                _paragraph(f"{_quantity(float(row['quantity']))} {row['unit']}", styles["body"]),
+            ])
+        table = Table(rows, colWidths=[18 * mm, 102 * mm, 56 * mm], repeatRows=1)
+        table.setStyle(_standard_table_style(TEAL))
+        elements.append(table)
+    return _render_split_document(
+        plan,
+        "Grocery list",
+        f"{start:%B %d, %Y} - {(start + timedelta(days=6)):%B %d, %Y}",
+        elements,
+    )

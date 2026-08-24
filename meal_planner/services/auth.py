@@ -4,7 +4,7 @@ import secrets
 
 from sqlmodel import Session, select
 
-from ..models import PatientAssignment, User
+from ..models import DietPlan, PatientAssignment, User
 
 
 class AuthError(ValueError):
@@ -59,6 +59,38 @@ def authenticate(session: Session, email: str, password: str) -> User:
     user = session.exec(select(User).where(User.email == email.strip().lower())).first()
     if not user or not user.active or not verify_password(password, user.password_hash):
         raise AuthError("Incorrect email or password.")
+    return user
+
+
+def update_profile(
+    session: Session,
+    user_id: int,
+    email: str,
+    full_name: str,
+    current_password: str,
+    new_password: str = "",
+) -> User:
+    user = session.get(User, user_id)
+    if not user or not verify_password(current_password, user.password_hash):
+        raise AuthError("Enter your current password to save changes.")
+    email = email.strip().lower()
+    full_name = full_name.strip()
+    if "@" not in email or not full_name:
+        raise AuthError("Enter a valid email and full name.")
+    duplicate = session.exec(select(User).where(User.email == email, User.id != user_id)).first()
+    if duplicate:
+        raise AuthError("Another account already uses this email.")
+    if new_password:
+        user.password_hash = hash_password(new_password)
+    user.email = email
+    user.full_name = full_name
+    session.add(user)
+    if user.role == "patient":
+        for plan in session.exec(select(DietPlan).where(DietPlan.patient_id == user.id)).all():
+            plan.patient_name = full_name
+            session.add(plan)
+    session.commit()
+    session.refresh(user)
     return user
 
 

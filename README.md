@@ -10,7 +10,7 @@ A free, open-source meal planner for patients, nutritionists, and practice admin
 - Independent plan and exact quantities for every patient
 - Patient, nutritionist, admin, and profile pages
 - Patient-first **Today** view with large meal cards, food groups, and exact quantities
-- Separate **My week** and **Wellness** views for planning and daily follow-through
+- Separate **My week**, **My plan**, and **Wellness** views for planning, formulas, and daily follow-through
 - Rule-based breakfast, lunch, and dinner formulas
 - Exact quantities and units on every option
 - Strict centralized validation (the UI cannot bypass the diet)
@@ -22,7 +22,7 @@ A free, open-source meal planner for patients, nutritionists, and practice admin
 - Bulk patient portion worksheet with group scaling and fraction previews
 - One-click assignment to a day and meal slot
 - Weekly grocery aggregation, preserving units
-- Polished weekly PDF with daily meals, exact quantities, groceries, exercises, and reminders
+- A patient document library with focused PDFs for planned meals, diet formulas/options, exercise/advice, and groceries, plus a complete plan
 - Download plus the device share sheet (including AirDrop on compatible Apple devices)
 - Nutritionist-managed exercise guidance and patient advice/reminders with daily check-ins
 - SQLite locally; `DATABASE_URL` support for Neon Postgres
@@ -70,17 +70,21 @@ included Render configuration overrides this to `0.0.0.0` when deployed.
 Automatic NiceGUI reload is disabled by default to avoid duplicate port binding
 on macOS. You can opt in later with `NICEGUI_RELOAD=true` in `.env`.
 
-### Local demo accounts
+### Local clinic accounts
 
 Development mode creates these accounts automatically:
 
 | Role | Email | Password |
 |---|---|---|
-| Patient | `patient@nourish.local` | `patient1234` |
-| Nutritionist | `nutritionist@nourish.local` | `nutrition1234` |
+| Patient - Ricardo Hornedo | `richiehornedo@gmail.com` | Existing password is preserved; new databases use `ricardo1234` |
+| Patient - Sophia Kim | `sophiakim@nourish.local` | `sophia1234` |
+| Patient - Brenda Malacara | `brendamalacara@nourish.local` | `brenda1234` |
+| Nutritionist - Ian Caldera | `ian@nourish.local` | `ian12345` |
 | Admin | `admin@nourish.local` | `admin1234` |
 
-These accounts are never created in production. Production creates the first admin from the `ADMIN_EMAIL`, `ADMIN_NAME`, and `ADMIN_PASSWORD` environment variables.
+The previous Demo Patient data is transferred to Ricardo and that demo login is disabled. Ricardo and Sophia are assigned to Ian; Brenda has an account and assignment but intentionally starts without a meal plan. Temporary passwords can be changed from **Profile**.
+
+Production creates the first admin from `ADMIN_EMAIL`, `ADMIN_NAME`, and `ADMIN_PASSWORD`. The named clinic accounts are created in production only when the corresponding `IAN_PASSWORD`, `RICARDO_PASSWORD`, `SOPHIA_PASSWORD`, and `BRENDA_PASSWORD` secrets are supplied. Existing account passwords are preserved during startup migrations.
 
 ## Tests
 
@@ -123,9 +127,9 @@ Every food option belongs to one patient's plan. If Patient A's breakfast chicke
 
 Generated suggestions intentionally use one full option per required group. Mixed recipes are an explicit patient choice in **Build my own**, which opens blank and shows a live selected-versus-required equivalent total for every group.
 
-The patient landing page is **Today**. It shows each planned meal as a detailed card with its required groups, selected foods, portions, and exact quantities. **My week** keeps the compact seven-day planning view. **Wellness** collects assigned exercises and practical reminders, with checkboxes that reset each day.
+The patient landing page is **Today**. It shows each planned meal as a detailed card with its formula, required groups, selected foods, portions, and exact quantities. **My week** keeps the compact seven-day planning view. **My plan** presents calorie/protein targets, the formula and full approved amount for every option, plus the patient document library. **Wellness** collects assigned exercises and practical reminders, with checkboxes that reset each day.
 
-Patients can export the selected week from **Today** or **My week**. **Download PDF** saves a print-ready plan; **Share / AirDrop** opens the native share sheet where the browser and device support file sharing. On a Mac/browser combination that does not expose the share sheet, the app downloads the PDF so it can be shared from Finder with **Share → AirDrop**.
+Patients can export the selected week from **Today** or **My week**. **My plan** adds separate files for planned meals, diet formulas/options, exercise/advice, groceries, and the complete plan. **Download PDF** saves a print-ready document; **Share / AirDrop** opens the native share sheet where the browser and device support file sharing. On a Mac/browser combination that does not expose the share sheet, the app downloads the PDF so it can be shared from Finder with **Share → AirDrop**.
 
 For an efficient nutritionist workflow, customize one patient plan and save it as a reusable template. A new patient receives a deep, independent copy of all meal groups, foods, ingredients, units, and baseline quantities. Open **Portion worksheet** to adjust the copied patient's complete plan in one screen, optionally scale a group by percentage, and see automatic ½, ⅓, ¼, and ⅕ quantity references before saving everything together.
 

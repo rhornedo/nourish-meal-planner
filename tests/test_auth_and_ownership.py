@@ -2,7 +2,7 @@ from sqlmodel import select
 
 from meal_planner.models import DietPlan, MealGroup, MealOption, PatientAssignment, User
 from meal_planner.seed import create_patient_plan
-from meal_planner.services.auth import assign_patient, authenticate, create_user
+from meal_planner.services.auth import assign_patient, authenticate, create_user, update_profile
 from meal_planner.services.catalog import update_option
 from meal_planner.services.rules import groups_for, validate_meal
 
@@ -12,6 +12,20 @@ def test_patient_registration_and_login(session):
     logged_in = authenticate(session, "NEW@example.com", "secret123")
     assert logged_in.id == patient.id
     assert logged_in.role == "patient"
+
+
+def test_patient_can_change_profile_and_plan_name(session):
+    patient = create_user(session, "profile@example.com", "Before Name", "secret123", "patient")
+    plan = create_patient_plan(session, patient, None, "Personal plan")
+
+    updated = update_profile(
+        session, patient.id, "new-profile@example.com", "After Name", "secret123", "newsecret123"
+    )
+
+    assert updated.email == "new-profile@example.com"
+    assert updated.full_name == "After Name"
+    assert authenticate(session, "new-profile@example.com", "newsecret123").id == patient.id
+    assert session.get(DietPlan, plan.id).patient_name == "After Name"
 
 
 def test_advertised_demo_admin_login_always_exists_in_development(session):

@@ -8,13 +8,16 @@ class PdfExportRequest:
     plan_id: int
     user_id: int
     start: date
+    kind: str
     expires_at: datetime
 
 
 _REQUESTS: dict[str, PdfExportRequest] = {}
 
 
-def register_pdf_export(plan_id: int, user_id: int, start: date) -> str:
+def register_pdf_export(
+    plan_id: int, user_id: int, start: date, kind: str = "complete"
+) -> str:
     now = datetime.now(UTC)
     for token, request in list(_REQUESTS.items()):
         if request.expires_at <= now:
@@ -24,6 +27,7 @@ def register_pdf_export(plan_id: int, user_id: int, start: date) -> str:
         plan_id=plan_id,
         user_id=user_id,
         start=start,
+        kind=kind,
         expires_at=now + timedelta(minutes=15),
     )
     return token

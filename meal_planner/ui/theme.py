@@ -51,6 +51,7 @@ def shell(active: str, title: str, subtitle: str, user=None) -> None:
                     "patient": [
                         ("Today", "/today", "today", "today"),
                         ("My week", "/", "calendar_month", "week"),
+                        ("My plan", "/plan", "rule", "plan"),
                         ("Wellness", "/wellness", "self_improvement", "wellness"),
                     ],
                     "nutritionist": [("Patients", "/nutritionist", "groups", "nutritionist")],
@@ -67,7 +68,8 @@ def shell(active: str, title: str, subtitle: str, user=None) -> None:
     with ui.column().classes("page-shell gap-1 pt-8 pb-5"):
         workspace = {
             "patient": "PATIENT WORKSPACE", "today": "PATIENT WORKSPACE",
-            "week": "PATIENT WORKSPACE", "wellness": "PATIENT WORKSPACE",
+            "week": "PATIENT WORKSPACE", "plan": "PATIENT WORKSPACE",
+            "wellness": "PATIENT WORKSPACE",
             "nutritionist": "NUTRITIONIST WORKSPACE", "admin": "ADMIN WORKSPACE",
         }.get(active, "NOURISH PLAN")
         ui.label(workspace).classes("eyebrow")

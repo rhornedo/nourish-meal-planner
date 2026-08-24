@@ -35,6 +35,12 @@ def _migrate_legacy_database() -> None:
             connection.execute(text("ALTER TABLE dietplan ADD COLUMN seed_version INTEGER NOT NULL DEFAULT 0"))
         if "is_template" not in columns:
             connection.execute(text("ALTER TABLE dietplan ADD COLUMN is_template BOOLEAN NOT NULL DEFAULT 0"))
+        if "energy_kcal" not in columns:
+            connection.execute(text("ALTER TABLE dietplan ADD COLUMN energy_kcal INTEGER"))
+        if "protein_g_per_kg" not in columns:
+            connection.execute(text("ALTER TABLE dietplan ADD COLUMN protein_g_per_kg FLOAT"))
+        if "plan_note" not in columns:
+            connection.execute(text("ALTER TABLE dietplan ADD COLUMN plan_note VARCHAR NOT NULL DEFAULT ''"))
     if "plannedmealitem" in inspector.get_table_names():
         item_columns = {column["name"] for column in inspector.get_columns("plannedmealitem")}
         with engine.begin() as connection:
