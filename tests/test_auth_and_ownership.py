@@ -33,7 +33,7 @@ def test_exact_quantities_are_isolated_per_patient_plan(session):
     )).first()
     second_chicken = session.exec(select(MealOption).where(
         MealOption.group_id == second_protein.id,
-        MealOption.name == "Turkey breast",
+        MealOption.name == "Chicken breast",
     )).first()
     update_option(session, second_chicken.id, "Chicken breast", "chicken breast", 120, "g")
 
@@ -42,9 +42,9 @@ def test_exact_quantities_are_isolated_per_patient_plan(session):
         MealGroup.meal_type == "breakfast",
         MealGroup.name == "Protein",
     )).first()
-    original_turkey = session.exec(select(MealOption).where(
+    original_chicken = session.exec(select(MealOption).where(
         MealOption.group_id == original_protein.id,
-        MealOption.name == "Turkey breast",
+        MealOption.name == "Chicken breast",
     )).first()
     assert second_chicken.quantity == 120
-    assert original_turkey.quantity == 90
+    assert original_chicken.quantity == 90

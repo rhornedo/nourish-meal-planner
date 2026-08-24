@@ -31,6 +31,8 @@ def _migrate_legacy_database() -> None:
             connection.execute(text("ALTER TABLE dietplan ADD COLUMN patient_id INTEGER"))
         if "nutritionist_id" not in columns:
             connection.execute(text("ALTER TABLE dietplan ADD COLUMN nutritionist_id INTEGER"))
+        if "seed_version" not in columns:
+            connection.execute(text("ALTER TABLE dietplan ADD COLUMN seed_version INTEGER NOT NULL DEFAULT 0"))
     if "plannedmealitem" in inspector.get_table_names():
         item_columns = {column["name"] for column in inspector.get_columns("plannedmealitem")}
         with engine.begin() as connection:

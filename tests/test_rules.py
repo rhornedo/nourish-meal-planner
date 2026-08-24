@@ -16,6 +16,32 @@ def test_breakfast_panela_and_optional_avocado_are_exact(session):
     assert (avocado.quantity, avocado.unit, extra.required) == (30, "g", False)
 
 
+def test_starter_plan_contains_every_original_equivalence(session):
+    plan = session.exec(select(DietPlan)).first()
+    expected = {
+        "breakfast": {
+            "Protein": {"Eggs", "Chicken breast", "Panela cheese", "Turkey breast"},
+            "Carbohydrate": {"Corn tortillas", "Charras jalapeño tostadas", "Medium bolillo", "Oats (raw)", "Beans (cooked)"},
+            "Vegetables": {"Vegetables"},
+            "Dairy": {"High-protein 1% milk", "SKYR"},
+            "Fruit": {"Chopped fruit", "Banana", "Apple", "Mango", "Strawberries", "Grapes"},
+            "Optional extra": {"Avocado"},
+        },
+        "lunch": {
+            "Protein": {"Chicken breast", "Lean beef", "White fish", "Pork loin", "Tuna (drained)"},
+            "Carbohydrate": {"Steamed rice (cooked)", "Pasta without oil (cooked)", "Potato", "Corn tortillas", "Tostadas", "Medium bolillo", "Beans (cooked)"},
+            "Vegetables": {"Vegetables"},
+        },
+        "dinner": {
+            "Protein / dairy": {"Chicken breast", "White fish", "Lean beef", "Panela cheese", "Oaxaca cheese", "Tuna", "High-protein 1% milk", "SKYR"},
+            "Carbohydrate": {"Corn tortillas", "Oats (raw)", "Pancakes (prepared)", "Kellogg's cereal"},
+        },
+    }
+    for meal_type, expected_groups in expected.items():
+        groups = groups_for(session, plan.id, meal_type)
+        assert {group.name: {option.name for option in group.options} for group in groups} == expected_groups
+
+
 def test_required_group_cannot_be_omitted(session):
     plan = session.exec(select(DietPlan)).first()
     groups = groups_for(session, plan.id, "breakfast")
@@ -39,4 +65,3 @@ def test_regenerate_avoids_immediate_repeat(session):
     first = generate_meal(groups)
     second = generate_meal(groups, meal_signature(first))
     assert meal_signature(first) != meal_signature(second)
-

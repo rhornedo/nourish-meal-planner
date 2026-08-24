@@ -21,7 +21,7 @@ from ..services.rules import (
 from .theme import apply_theme, confirm_dialog, empty_state, shell
 
 MEAL_TYPES = ["breakfast", "lunch", "dinner"]
-UNITS = ["g", "kg", "ml", "l", "piece", "slice", "cup", "tbsp", "tsp"]
+UNITS = ["g", "kg", "ml", "l", "piece", "slice", "cup", "can", "tbsp", "tsp"]
 
 
 def notify_error(error: Exception) -> None:

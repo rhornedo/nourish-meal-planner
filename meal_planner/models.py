@@ -11,6 +11,7 @@ class DietPlan(SQLModel, table=True):
     patient_id: Optional[int] = Field(default=None, foreign_key="user.id", index=True)
     nutritionist_id: Optional[int] = Field(default=None, foreign_key="user.id", index=True)
     active: bool = True
+    seed_version: int = 0
     groups: list["MealGroup"] = Relationship(back_populates="plan", cascade_delete=True)
 
 
