@@ -160,3 +160,5 @@ def test_regenerate_avoids_immediate_repeat(session):
     first = generate_meal(groups)
     second = generate_meal(groups, meal_signature(first))
     assert meal_signature(first) != meal_signature(second)
+    assert all(item.portion == 1.0 for item in first)
+    assert all(item.portion == 1.0 for item in second)

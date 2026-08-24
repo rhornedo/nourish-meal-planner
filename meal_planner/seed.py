@@ -179,31 +179,34 @@ def create_patient_plan(
 
 def seed_database(session: Session) -> DietPlan | None:
     development = os.getenv("APP_ENV", "development") == "development"
-    admin = session.exec(select(User).where(User.role == "admin")).first()
-    if not admin and (development or os.getenv("ADMIN_EMAIL") and os.getenv("ADMIN_PASSWORD")):
-        admin = create_user(
-            session,
-            os.getenv("ADMIN_EMAIL", "admin@nourish.local"),
-            os.getenv("ADMIN_NAME", "Demo Admin"),
-            os.getenv("ADMIN_PASSWORD", "admin1234"),
-            "admin",
-        )
-
-    nutritionist = session.exec(select(User).where(User.role == "nutritionist")).first()
-    patient = session.exec(select(User).where(User.role == "patient")).first()
-    if development and not nutritionist:
-        nutritionist = create_user(
-            session, "nutritionist@nourish.local", "Dr. Demo", "nutrition1234", "nutritionist"
-        )
-    if development and not patient:
-        patient = create_user(
-            session, "patient@nourish.local", "Demo Patient", "patient1234", "patient"
-        )
+    if development:
+        admin = session.exec(select(User).where(User.email == "admin@nourish.local")).first()
+        if not admin:
+            admin = create_user(session, "admin@nourish.local", "Demo Admin", "admin1234", "admin")
+        nutritionist = session.exec(select(User).where(User.email == "nutritionist@nourish.local")).first()
+        if not nutritionist:
+            nutritionist = create_user(
+                session, "nutritionist@nourish.local", "Dr. Demo", "nutrition1234", "nutritionist"
+            )
+        patient = session.exec(select(User).where(User.email == "patient@nourish.local")).first()
+        if not patient:
+            patient = create_user(
+                session, "patient@nourish.local", "Demo Patient", "patient1234", "patient"
+            )
+    else:
+        admin = session.exec(select(User).where(User.role == "admin")).first()
+        if not admin and os.getenv("ADMIN_EMAIL") and os.getenv("ADMIN_PASSWORD"):
+            admin = create_user(
+                session, os.environ["ADMIN_EMAIL"], os.getenv("ADMIN_NAME", "Administrator"),
+                os.environ["ADMIN_PASSWORD"], "admin",
+            )
+        nutritionist = session.exec(select(User).where(User.role == "nutritionist")).first()
+        patient = session.exec(select(User).where(User.role == "patient")).first()
     if development and nutritionist and patient:
         if not session.get(PatientAssignment, (nutritionist.id, patient.id)):
             session.add(PatientAssignment(nutritionist_id=nutritionist.id, patient_id=patient.id))
 
-    plan = session.exec(select(DietPlan)).first()
+    plan = session.exec(select(DietPlan).where(DietPlan.is_template == False)).first()  # noqa: E712
     if plan and patient and plan.patient_id is None:
         plan.patient_id = patient.id
         plan.nutritionist_id = nutritionist.id if nutritionist else None

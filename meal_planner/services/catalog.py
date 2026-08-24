@@ -103,6 +103,26 @@ def delete_option(session: Session, option_id: int) -> None:
     session.commit()
 
 
+def bulk_update_options(
+    session: Session,
+    plan_id: int,
+    updates: list[tuple[int, float, str]],
+) -> None:
+    """Update a patient's complete portion worksheet in one transaction."""
+    prepared: list[tuple[MealOption, float, str]] = []
+    for option_id, quantity, unit in updates:
+        option = session.get(MealOption, option_id)
+        if not option or not option.group or option.group.plan_id != plan_id:
+            raise CatalogError("A food option does not belong to this patient's plan.")
+        _validate_option(option.name, option.ingredient, quantity, unit)
+        prepared.append((option, float(quantity), unit.strip()))
+    for option, quantity, unit in prepared:
+        option.quantity = quantity
+        option.unit = unit
+        session.add(option)
+    session.commit()
+
+
 def _validate_option(name: str, ingredient: str, quantity: float, unit: str) -> None:
     if not name.strip() or not ingredient.strip() or not unit.strip():
         raise CatalogError("Name, grocery ingredient, and unit are required.")

@@ -9,7 +9,7 @@ from ..models import DietPlan, MealGroup, PatientAssignment, User
 from ..seed import create_patient_plan
 from ..services.auth import AuthError, assign_patient, authenticate, create_user
 from ..services.catalog import (
-    CatalogError, create_group, create_option, delete_group, delete_option,
+    CatalogError, bulk_update_options, create_group, create_option, delete_group, delete_option,
     update_group, update_option,
 )
 from ..services.planner import (
@@ -18,17 +18,23 @@ from ..services.planner import (
 from ..services.rules import (
     MealValidationError, generate_meal, groups_for, meal_signature, validate_meal,
 )
+from ..services.templates import (
+    TemplateError, create_patient_plan_from_template, create_template_from_plan, templates_for,
+)
 from .theme import apply_theme, confirm_dialog, empty_state, shell
 
 MEAL_TYPES = ["breakfast", "lunch", "dinner"]
-UNITS = ["g", "kg", "ml", "l", "piece", "slice", "cup", "can", "tbsp", "tsp"]
+UNITS = [
+    "mg", "g", "kg", "ml", "l", "oz", "fl oz", "piece", "slice", "cup",
+    "can", "tbsp", "tsp", "serving", "scoop", "packet", "container", "bunch",
+]
 PORTION_CHOICES = {
     0: "Not used",
-    1 / 5: "One fifth (⅕)",
-    1 / 4: "One quarter (¼)",
-    1 / 3: "One third (⅓)",
+    1.0: "Full (default)",
     1 / 2: "One half (½)",
-    1.0: "Full",
+    1 / 3: "One third (⅓)",
+    1 / 4: "One quarter (¼)",
+    1 / 5: "One fifth (⅕)",
 }
 PORTION_SYMBOLS = {
     1 / 5: "⅕",
@@ -68,7 +74,9 @@ def require_role(*roles: str) -> User | None:
 
 def active_plan_for(session, patient_id: int) -> DietPlan | None:
     return session.exec(select(DietPlan).where(
-        DietPlan.patient_id == patient_id, DietPlan.active == True  # noqa: E712
+        DietPlan.patient_id == patient_id,
+        DietPlan.active == True,  # noqa: E712
+        DietPlan.is_template == False,  # noqa: E712
     )).first()
 
 
@@ -188,6 +196,15 @@ def patient_page() -> None:
         prefix = portion_name(item.portion)
         return item.option_name if prefix == "Full" else f"{prefix} {item.option_name}"
 
+    def equivalent_status(total: float, required: bool) -> str:
+        if not required:
+            return "Optional · none or 1 full prescribed equivalent"
+        if abs(total - 1) < 1e-6:
+            return "✓ Complete · selected 1 of 1 required equivalent"
+        if total < 1:
+            return f"Selected {total:g} of 1 · add {1 - total:g} more"
+        return f"Selected {total:g} of 1 · remove {total - 1:g}"
+
     def apply_selections(selections) -> bool:
         try:
             with get_session() as session:
@@ -207,6 +224,10 @@ def patient_page() -> None:
         current = draft_selections().get(group_id, {})
         controls = {}
 
+        def update_picker_total() -> None:
+            total = sum(float(control.value or 0) for control in controls.values())
+            picker_total.set_text(equivalent_status(total, group.required))
+
         with ui.dialog() as picker, ui.card().classes("w-[min(560px,95vw)] p-2"):
             with ui.card_section():
                 ui.label(f"Change {group.name.lower()}").classes("text-2xl font-black")
@@ -214,6 +235,7 @@ def patient_page() -> None:
                     "Combine up to five foods. Their portions must add to exactly 1 full equivalent."
                     if group.required else "This extra is optional and uses its full prescribed quantity."
                 ).classes("subtle")
+                picker_total = ui.label().classes("text-sm font-bold text-indigo-700 mt-2")
 
             with ui.column().classes("w-full px-4 pb-2 gap-2"):
                 for option in options:
@@ -224,7 +246,9 @@ def patient_page() -> None:
                         choices = PORTION_CHOICES if group.required else {0: "Not used", 1.0: "Full"}
                         controls[option.id] = ui.select(
                             choices, value=current.get(option.id, 0), label="Portion",
+                            on_change=lambda: update_picker_total(),
                         ).props("outlined dense options-dense").classes("w-44")
+            update_picker_total()
 
             def use_group_mix() -> None:
                 selections = draft_selections()
@@ -245,12 +269,19 @@ def patient_page() -> None:
     def manual_builder() -> None:
         with get_session() as session:
             groups = groups_for(session, plan.id, state["meal_type"])
-        current = draft_selections()
+        # Deliberately blank: building a recipe should never require removing a suggestion first.
+        current: dict[int, dict[int, float]] = {}
         controls: dict[int, dict[int, object]] = {}
+        total_labels = {}
+
+        def update_builder_total(group_id: int, required: bool) -> None:
+            total = sum(float(control.value or 0) for control in controls[group_id].values())
+            total_labels[group_id].set_text(equivalent_status(total, required))
+
         with ui.dialog() as builder, ui.card().classes("w-[min(680px,96vw)] max-h-[92vh] p-2"):
             with ui.card_section():
                 ui.label("Build your own meal").classes("text-2xl font-black")
-                ui.label("Every required group must add up to exactly 1 full equivalent.").classes("subtle")
+                ui.label("Start blank. Full is the quick default; use fractions only for mixed recipes.").classes("subtle")
             with ui.scroll_area().classes("w-full h-[62vh] px-4"):
                 with ui.column().classes("w-full gap-4 pb-3"):
                     for group in groups:
@@ -261,6 +292,7 @@ def patient_page() -> None:
                                 "Must total 1 · mix halves, thirds, quarters, or fifths"
                                 if group.required else "Optional: leave unused or select Full"
                             ).classes("text-xs subtle mb-1")
+                            total_labels[group.id] = ui.label().classes("text-sm font-bold text-indigo-700 mb-1")
                             for option in group.options:
                                 with ui.row().classes("food-row w-full items-center justify-between gap-3 py-2"):
                                     with ui.column().classes("gap-0 grow"):
@@ -271,7 +303,9 @@ def patient_page() -> None:
                                         choices,
                                         value=current.get(group.id, {}).get(option.id, 0),
                                         label="Portion",
+                                        on_change=lambda gid=group.id, required=group.required: update_builder_total(gid, required),
                                     ).props("outlined dense options-dense").classes("w-44")
+                            update_builder_total(group.id, group.required)
 
             def use_manual() -> None:
                 selections = {
@@ -345,7 +379,7 @@ def patient_page() -> None:
         with ui.card_section().classes("pb-2"):
             ui.label("YOUR APPROVED OPTIONS").classes("eyebrow")
             generator_title = ui.label().classes("text-2xl font-black")
-            ui.label("Change one group or build the entire combination yourself.").classes("subtle")
+            ui.label("Suggestions use full portions. Use Build my own only when you want a mixed recipe.").classes("subtle")
 
         @ui.refreshable
         def render_draft():
@@ -482,15 +516,29 @@ def nutritionist_page() -> None:
         state["patient_id"] = event.value
         catalog.refresh()
 
-    def create_starter() -> None:
+    def create_patient_plan_from_source(template_id: int | None = None) -> None:
         patient = selected_patient()
         if not patient:
             return
-        with get_session() as session:
-            nutritionist = session.get(User, user.id) if user.role == "nutritionist" else None
-            create_patient_plan(session, patient, nutritionist, f"{patient.full_name}'s plan")
-        ui.notify("Personal plan created from starter rules", type="positive", position="top")
-        catalog.refresh()
+        try:
+            with get_session() as session:
+                attached_patient = session.get(User, patient.id)
+                nutritionist = session.get(User, user.id) if user.role == "nutritionist" else None
+                if template_id:
+                    create_patient_plan_from_template(
+                        session, attached_patient, nutritionist, int(template_id)
+                    )
+                else:
+                    create_patient_plan(
+                        session, attached_patient, nutritionist, f"{patient.full_name}'s plan"
+                    )
+            ui.notify(
+                "Patient plan created from reusable template" if template_id else "Patient plan created from standard rules",
+                type="positive", position="top",
+            )
+            catalog.refresh()
+        except TemplateError as error:
+            notify_error(error)
 
     def current_plan_id() -> int:
         with get_session() as session:
@@ -577,6 +625,118 @@ def nutritionist_page() -> None:
             delete_option(session, option_id)
         catalog.refresh()
 
+    def save_as_template_dialog(plan_id: int, patient_name: str) -> None:
+        with ui.dialog() as dialog, ui.card().classes("w-[min(520px,95vw)] p-2"):
+            with ui.card_section():
+                ui.label("Save reusable plan template").classes("text-2xl font-black")
+                ui.label(
+                    "Copies every meal group, food, unit, and full-equivalent quantity. Future patients receive independent copies."
+                ).classes("subtle")
+                template_name = ui.input(
+                    "Template name", value=f"{patient_name} structure"
+                ).classes("w-full mt-4")
+
+            def save_template() -> None:
+                try:
+                    with get_session() as session:
+                        create_template_from_plan(session, plan_id, user.id, template_name.value or "")
+                    dialog.close()
+                    ui.notify("Reusable template saved", type="positive", position="top")
+                    catalog.refresh()
+                except TemplateError as error:
+                    notify_error(error)
+
+            with ui.card_actions().classes("justify-end"):
+                ui.button("Cancel", on_click=dialog.close).props("flat no-caps")
+                ui.button("Save template", icon="library_add", on_click=save_template).props("unelevated no-caps")
+        dialog.open()
+
+    def portion_calculator_dialog(plan_id: int, patient_name: str) -> None:
+        with get_session() as session:
+            groups = session.exec(select(MealGroup).where(
+                MealGroup.plan_id == plan_id
+            ).order_by(MealGroup.meal_type, MealGroup.sort_order)).all()
+            for group in groups:
+                _ = group.options
+
+        quantity_controls = {}
+        unit_controls = {}
+        reference_labels = {}
+
+        def reference_text(option_id: int) -> str:
+            quantity = float(quantity_controls[option_id].value or 0)
+            unit = unit_controls[option_id].value or ""
+            return " · ".join(
+                f"{label} {quantity * portion:.2f} {unit}"
+                for label, portion in (("½", 1 / 2), ("⅓", 1 / 3), ("¼", 1 / 4), ("⅕", 1 / 5))
+            )
+
+        def refresh_reference(option_id: int) -> None:
+            if option_id in reference_labels:
+                reference_labels[option_id].set_text(reference_text(option_id))
+
+        with ui.dialog() as dialog, ui.card().classes("w-[min(900px,97vw)] max-h-[94vh] p-2"):
+            with ui.card_section().classes("pb-2"):
+                ui.label("SMART PORTION WORKSHEET").classes("eyebrow")
+                ui.label(f"{patient_name}'s full equivalents").classes("text-2xl font-black")
+                ui.label(
+                    "Edit every base portion in one place. Fraction previews show exactly what mixed recipes will use."
+                ).classes("subtle")
+            with ui.scroll_area().classes("w-full h-[68vh] px-4"):
+                with ui.column().classes("w-full gap-4 pb-4"):
+                    for group in groups:
+                        with ui.card().classes("w-full bg-slate-50 p-4 shadow-none"):
+                            with ui.row().classes("w-full items-center justify-between gap-3"):
+                                with ui.column().classes("gap-0"):
+                                    ui.label(f"{group.meal_type.title()} · {group.name}").classes("text-lg font-black")
+                                    ui.label("Full-equivalent amounts for this patient only").classes("text-xs subtle")
+                                with ui.row().classes("items-end gap-2"):
+                                    scale = ui.number("Scale group %", value=100, min=1, step=5).classes("w-32")
+
+                                    def scale_group(g=group, scale_control=scale) -> None:
+                                        factor = float(scale_control.value or 100) / 100
+                                        for food in g.options:
+                                            control = quantity_controls[food.id]
+                                            control.set_value(round(float(control.value or 0) * factor, 2))
+                                            refresh_reference(food.id)
+                                        scale_control.set_value(100)
+
+                                    ui.button("Apply %", on_click=scale_group).props("outline dense no-caps")
+                            for option in group.options:
+                                with ui.column().classes("food-row w-full gap-1 py-3"):
+                                    with ui.row().classes("w-full items-center gap-3"):
+                                        ui.label(option.name).classes("font-bold grow")
+                                        quantity_controls[option.id] = ui.number(
+                                            "Full quantity", value=option.quantity, min=0.01, step=0.1,
+                                            on_change=lambda oid=option.id: refresh_reference(oid),
+                                        ).classes("w-36")
+                                        unit_controls[option.id] = ui.select(
+                                            UNITS, value=option.unit, label="Unit",
+                                            on_change=lambda oid=option.id: refresh_reference(oid),
+                                        ).classes("w-32")
+                                    reference_labels[option.id] = ui.label(
+                                        reference_text(option.id)
+                                    ).classes("text-xs text-indigo-700")
+
+            def save_portions() -> None:
+                try:
+                    updates = [
+                        (option_id, float(control.value), unit_controls[option_id].value)
+                        for option_id, control in quantity_controls.items()
+                    ]
+                    with get_session() as session:
+                        bulk_update_options(session, plan_id, updates)
+                    dialog.close()
+                    ui.notify("All patient portions saved", type="positive", position="top")
+                    catalog.refresh()
+                except (CatalogError, TypeError, ValueError) as error:
+                    notify_error(error if isinstance(error, CatalogError) else CatalogError("Every quantity must be positive and have a unit."))
+
+            with ui.card_actions().classes("justify-end px-4 pb-4"):
+                ui.button("Cancel", on_click=dialog.close).props("flat no-caps")
+                ui.button("Save all portions", icon="save", on_click=save_portions).props("unelevated no-caps")
+        dialog.open()
+
     @ui.refreshable
     def catalog():
         with ui.column().classes("page-shell gap-5 pb-14"):
@@ -590,6 +750,7 @@ def nutritionist_page() -> None:
                     ui.badge("Patient-scoped data").props("outline color=secondary")
             with get_session() as session:
                 plan = selected_plan(session)
+                reusable_templates = templates_for(session, None if user.role == "admin" else user.id)
                 groups = []
                 if plan:
                     groups = session.exec(select(MealGroup).where(MealGroup.plan_id == plan.id).order_by(MealGroup.meal_type, MealGroup.sort_order)).all()
@@ -598,8 +759,19 @@ def nutritionist_page() -> None:
             patient = selected_patient()
             if not plan:
                 with ui.card().classes("app-card w-full"):
-                    empty_state("assignment_late", f"{patient.full_name} has no plan", "Create an independent starter plan, then adjust every quantity for this patient.")
-                    ui.button("Create personal starter plan", icon="content_copy", on_click=create_starter).props("unelevated no-caps").classes("self-center mb-7")
+                    empty_state(
+                        "assignment_late", f"{patient.full_name} has no plan",
+                        "Start from the standard catalog or copy a reusable nutritionist template. The new plan remains independent.",
+                    )
+                    sources = {0: "Standard Nourish starter"}
+                    sources.update({template.id: template.name for template in reusable_templates})
+                    source = ui.select(
+                        sources, value=0, label="Plan source"
+                    ).classes("w-full max-w-md self-center")
+                    ui.button(
+                        "Create independent patient plan", icon="content_copy",
+                        on_click=lambda: create_patient_plan_from_source(source.value or None),
+                    ).props("unelevated no-caps").classes("self-center mb-7")
                 return
             with ui.grid(columns=3).classes("w-full gap-4 max-sm:grid-cols-1"):
                 for value, label in ((len(groups), "rule groups"), (sum(len(g.options) for g in groups), "food options"), (len({g.meal_type for g in groups}), "meal types")):
@@ -610,7 +782,24 @@ def nutritionist_page() -> None:
                 with ui.column().classes("gap-0"):
                     ui.label(f"{patient.full_name} · {plan.name}").classes("text-xl font-black")
                     ui.label("Changing 90 g to 110 g here does not affect any other patient.").classes("text-sm subtle")
-                ui.button("New rule group", icon="add", on_click=group_dialog.open).props("unelevated no-caps")
+                with ui.row().classes("gap-2 flex-wrap justify-end"):
+                    ui.button(
+                        "Portion worksheet", icon="calculate",
+                        on_click=lambda pid=plan.id, name=patient.full_name: portion_calculator_dialog(pid, name),
+                    ).props("unelevated no-caps")
+                    ui.button(
+                        "Save as template", icon="library_add",
+                        on_click=lambda pid=plan.id, name=patient.full_name: save_as_template_dialog(pid, name),
+                    ).props("outline no-caps")
+                    ui.button("New rule group", icon="add", on_click=group_dialog.open).props("flat no-caps")
+            with ui.card().classes("app-card w-full p-4"):
+                with ui.row().classes("w-full items-center gap-3"):
+                    ui.icon("auto_awesome", color="primary", size="24px")
+                    with ui.column().classes("gap-0 grow"):
+                        ui.label("Fast nutritionist workflow").classes("font-black")
+                        ui.label(
+                            f"{len(reusable_templates)} reusable template(s). Save a proven structure once, copy it to new patients, then adjust all portions together in the worksheet."
+                        ).classes("text-sm subtle")
             for meal_type in MEAL_TYPES:
                 typed_groups = [g for g in groups if g.meal_type == meal_type]
                 with ui.column().classes("w-full gap-3"):

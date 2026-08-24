@@ -13,9 +13,11 @@ A free, open-source meal planner for patients, nutritionists, and practice admin
 - Exact quantities and units on every option
 - Strict centralized validation (the UI cannot bypass the diet)
 - Flexible equivalents: combine halves, thirds, quarters, or fifths within a required group
-- Random generation that avoids immediately repeating the same combination
+- Full-portion random suggestions that avoid immediately repeating the same combination
 - Per-group replacement (change only protein, carbohydrate, fruit, or an optional extra)
-- “Build my own” meals using only the patient's approved options
+- Blank “Build my own” worksheet with live equivalent totals and approved options
+- Reusable nutritionist plan templates with independent copies for new patients
+- Bulk patient portion worksheet with group scaling and fraction previews
 - One-click assignment to a day and meal slot
 - Weekly grocery aggregation, preserving units
 - SQLite locally; `DATABASE_URL` support for Neon Postgres
@@ -94,6 +96,7 @@ meal_planner/
     auth.py                     password hashing, accounts, assignments
     rules.py                    validation and generation
     planner.py                  weekly planning and groceries
+    templates.py                reusable nutritionist plan templates
   ui/
     pages.py                    patient/nutritionist pages
     theme.py                    visual shell and responsive style
@@ -109,6 +112,10 @@ Quantities are grocery quantities, not free-form text. Ingredients aggregate onl
 Required meal groups always total exactly one prescribed equivalent. A patient can choose one full option or combine up to five foods using halves, thirds, quarters, and fifths. Examples include 0.5 cup rice plus 0.5 cup beans; four vegetables at 0.25 cup each; or five different proteins at one fifth of each patient's prescribed full-equivalent amount. Optional extras keep their complete prescribed quantity. The grocery list stores and sums every scaled ingredient quantity.
 
 Every food option belongs to one patient's plan. If Patient A's breakfast chicken equivalent is 90 g and Patient B's is 120 g, selecting half chicken calculates 45 g for Patient A and 60 g for Patient B. Nutritionists choose a patient first, then add or edit that patient's groups, foods, quantities, and units independently.
+
+Generated suggestions intentionally use one full option per required group. Mixed recipes are an explicit patient choice in **Build my own**, which opens blank and shows a live selected-versus-required equivalent total for every group.
+
+For an efficient nutritionist workflow, customize one patient plan and save it as a reusable template. A new patient receives a deep, independent copy of all meal groups, foods, ingredients, units, and baseline quantities. Open **Portion worksheet** to adjust the copied patient's complete plan in one screen, optionally scale a group by percentage, and see automatic ½, ⅓, ¼, and ⅕ quantity references before saving everything together.
 
 ## Put it online with Neon + Render
 

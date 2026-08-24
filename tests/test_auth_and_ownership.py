@@ -14,6 +14,12 @@ def test_patient_registration_and_login(session):
     assert logged_in.role == "patient"
 
 
+def test_advertised_demo_admin_login_always_exists_in_development(session):
+    admin = authenticate(session, "admin@nourish.local", "admin1234")
+    assert admin.role == "admin"
+    assert admin.active is True
+
+
 def test_admin_created_nutritionist_can_be_assigned_patient(session):
     nutritionist = create_user(session, "doctor@example.com", "Dr Example", "secret123", "nutritionist")
     patient = create_user(session, "assigned@example.com", "Assigned Patient", "secret123", "patient")

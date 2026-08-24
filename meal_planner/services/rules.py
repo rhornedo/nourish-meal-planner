@@ -1,5 +1,5 @@
 from dataclasses import dataclass
-from math import comb, isclose
+from math import isclose
 import random
 
 from sqlmodel import Session, select
@@ -109,10 +109,7 @@ def generate_meal(
     combinations = 1
     for group in groups:
         if group.required:
-            combinations *= sum(
-                comb(len(group.options), size)
-                for size in range(1, min(MAX_MIX_OPTIONS, len(group.options)) + 1)
-            )
+            combinations *= len(group.options)
         else:
             combinations *= len(group.options) + 1
     if combinations == 0:
@@ -125,11 +122,8 @@ def generate_meal(
         for group in groups:
             options: list[MealOption] = list(group.options)
             if group.required:
-                mix_size = rng.randint(1, min(MAX_MIX_OPTIONS, len(options)))
-                portion = 1 / mix_size
-                selections[group.id] = {
-                    option.id: portion for option in rng.sample(options, mix_size)
-                }
+                choice = rng.choice(options)
+                selections[group.id] = {choice.id: 1.0}
             else:
                 choice = rng.choice([*options, None])
                 selections[group.id] = {choice.id: 1.0} if choice else None
