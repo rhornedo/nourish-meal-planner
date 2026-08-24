@@ -6,3 +6,4 @@ __pycache__/
 meal_planner.db
 .DS_Store
 outputs/
+.nicegui/
