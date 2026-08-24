@@ -29,7 +29,9 @@ with get_session() as session:
 ui.run(
     title="MealPlan",
     favicon="🍽️",
-    host=os.getenv("HOST", "0.0.0.0"),
+    # localhost is the reliable default for macOS development. Render sets
+    # HOST=0.0.0.0 so the deployed service remains publicly reachable.
+    host=os.getenv("HOST", "127.0.0.1"),
     port=int(os.getenv("PORT", "8080")),
     # Keep reload opt-in. On macOS, the reload supervisor can occasionally
     # race its child process and report "Address already in use" even when no

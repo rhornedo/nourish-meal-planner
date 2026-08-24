@@ -56,6 +56,8 @@ Requires Python 3.11 or newer.
 5. Open the URL shown in the terminal (normally `http://localhost:8080`). NiceGUI is responsive, so the same page works from a phone on your local network.
 
 If port 8080 is occupied, set `PORT=8081` in `.env` and open `http://localhost:8081`.
+Local development binds to `127.0.0.1` for reliable startup on macOS; the
+included Render configuration overrides this to `0.0.0.0` when deployed.
 
 Automatic NiceGUI reload is disabled by default to avoid duplicate port binding
 on macOS. You can opt in later with `NICEGUI_RELOAD=true` in `.env`.
