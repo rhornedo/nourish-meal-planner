@@ -5,7 +5,7 @@ services:
     plan: free
     buildCommand: pip install -r requirements.txt
     startCommand: python main.py
-    healthCheckPath: /
+    healthCheckPath: /login
     envVars:
       - key: APP_ENV
         value: production
@@ -15,17 +15,5 @@ services:
         sync: false
       - key: STORAGE_SECRET
         generateValue: true
-      - key: ADMIN_EMAIL
-        sync: false
-      - key: ADMIN_NAME
-        sync: false
-      - key: ADMIN_PASSWORD
-        sync: false
-      - key: IAN_PASSWORD
-        sync: false
-      - key: RICARDO_PASSWORD
-        sync: false
-      - key: SOPHIA_PASSWORD
-        sync: false
-      - key: BRENDA_PASSWORD
-        sync: false
+      - key: NICEGUI_RELOAD
+        value: false

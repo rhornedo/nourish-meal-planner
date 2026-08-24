@@ -9,12 +9,16 @@ from nicegui import app, ui
 from sqlmodel import select
 
 from ..database import get_session
+from ..master_catalog import (
+    MASTER_BY_KEY, MASTER_CATEGORIES, MASTER_FOODS,
+    foods_for_categories, suggested_categories,
+)
 from ..models import DietPlan, MealGroup, PatientAssignment, PatientGuidance, User
 from ..seed import create_patient_plan
 from ..services.auth import AuthError, assign_patient, authenticate, create_user, update_profile
 from ..services.catalog import (
     CatalogError, bulk_update_options, create_group, create_option, delete_group, delete_option,
-    update_group, update_option,
+    move_group_position, transfer_group, update_group, update_option,
 )
 from ..services.exports import get_pdf_export, register_pdf_export
 from ..services.guidance import (
@@ -1110,16 +1114,63 @@ def nutritionist_page() -> None:
             ui.button("Cancel", on_click=group_dialog.close).props("flat no-caps")
             ui.button("Create group", icon="add", on_click=save_new_group).props("unelevated no-caps")
 
+    def open_group_dialog(meal_type: str = "breakfast") -> None:
+        new_meal_type.set_value(meal_type)
+        new_group_name.set_value("")
+        new_required.set_value(True)
+        group_dialog.open()
+
     def option_dialog(group_id: int, option=None) -> None:
-        with ui.dialog() as dialog, ui.card().classes("w-[min(520px,95vw)] p-2"):
+        with get_session() as session:
+            group = session.get(MealGroup, group_id)
+        inferred = suggested_categories(group.name if group else "")
+        default_category = inferred[0] if inferred else "All"
+
+        def master_choices(category: str) -> dict[str, str]:
+            foods = MASTER_FOODS if category == "All" else foods_for_categories([category])
+            return {food.key: food.name for food in foods}
+
+        with ui.dialog() as dialog, ui.card().classes("w-[min(620px,96vw)] max-h-[92vh] p-2"):
             with ui.card_section():
                 ui.label("Edit food option" if option else "Add food option").classes("text-2xl font-black")
                 ui.label("Set this patient's full-equivalent amount. Meal fractions scale from it.").classes("subtle")
+                if not option:
+                    with ui.element("div").classes("w-full rounded-xl bg-indigo-50 border border-indigo-100 p-4 mt-4"):
+                        ui.label("MASTER FOOD LIST").classes("eyebrow")
+                        ui.label(
+                            f"Pick from {len(MASTER_FOODS)} common foods, then set the exact amount for this patient."
+                        ).classes("text-sm font-semibold mb-3")
+                        category = ui.select(
+                            {"All": "All foods", **{value: value for value in MASTER_CATEGORIES}},
+                            value=default_category,
+                            label="Food group",
+                        ).props("outlined dense").classes("w-full")
+                        master_food = ui.select(
+                            master_choices(default_category),
+                            label="Search and choose a food",
+                        ).props("outlined dense use-input input-debounce=0 clearable").classes("w-full")
                 option_name = ui.input("Patient-facing name", value=option.name if option else "").classes("w-full mt-4")
                 ingredient = ui.input("Grocery ingredient", value=option.ingredient if option else "").classes("w-full")
                 with ui.row().classes("w-full gap-3"):
                     quantity = ui.number("Full-equivalent quantity", value=option.quantity if option else None, min=0, step=0.1).classes("grow")
                     unit = ui.select(UNITS, value=option.unit if option else "g", label="Unit").classes("grow")
+
+                if not option:
+                    def choose_category(event) -> None:
+                        master_food.set_options(master_choices(event.value or "All"))
+                        master_food.set_value(None)
+
+                    def choose_master_food(event) -> None:
+                        food = MASTER_BY_KEY.get(event.value)
+                        if not food:
+                            return
+                        option_name.set_value(food.name)
+                        ingredient.set_value(food.ingredient)
+                        unit.set_value(food.unit)
+                        quantity.set_value(None)
+
+                    category.on_value_change(choose_category)
+                    master_food.on_value_change(choose_master_food)
 
             def save_option() -> None:
                 try:
@@ -1131,12 +1182,65 @@ def nutritionist_page() -> None:
                     dialog.close()
                     ui.notify("Patient-specific option saved", type="positive", position="top")
                     catalog.refresh()
-                except (CatalogError, TypeError) as error:
-                    notify_error(CatalogError("Enter a name, ingredient, positive quantity, and unit.") if isinstance(error, TypeError) else error)
+                except (CatalogError, TypeError, ValueError) as error:
+                    notify_error(
+                        CatalogError("Enter a name, ingredient, positive quantity, and unit.")
+                        if isinstance(error, (TypeError, ValueError)) else error
+                    )
             with ui.card_actions().classes("justify-end"):
                 ui.button("Cancel", on_click=dialog.close).props("flat no-caps")
                 ui.button("Save option", icon="save", on_click=save_option).props("unelevated no-caps")
         dialog.open()
+
+    def transfer_group_dialog(group) -> None:
+        destinations = {
+            meal_type: meal_type.title()
+            for meal_type in MEAL_TYPES
+            if meal_type != group.meal_type
+        }
+        with ui.dialog() as dialog, ui.card().classes("w-[min(520px,95vw)] p-2"):
+            with ui.card_section():
+                ui.label(f"Copy or move {group.name}").classes("text-2xl font-black")
+                ui.label(
+                    f"Transfer the complete block from {group.meal_type.title()}, including every food and this patient's exact amounts."
+                ).classes("subtle")
+                mode = ui.select(
+                    {"copy": "Copy - keep it in both meals", "move": "Move - remove it from the original meal"},
+                    value="copy", label="Action",
+                ).props("outlined").classes("w-full mt-4")
+                destination = ui.select(
+                    destinations, value=next(iter(destinations)), label="Destination meal",
+                ).props("outlined").classes("w-full")
+                with ui.element("div").classes("rounded-xl bg-amber-50 border border-amber-100 p-3"):
+                    ui.label("If the destination already has a group with this name, missing foods are merged. Existing destination amounts are kept.").classes("text-sm")
+
+            def apply_transfer() -> None:
+                try:
+                    with get_session() as session:
+                        result = transfer_group(
+                            session, group.id, destination.value, mode.value,
+                        )
+                    dialog.close()
+                    detail = f"{result.options_added} option(s) added"
+                    if result.options_kept:
+                        detail += f"; {result.options_kept} existing option(s) kept"
+                    ui.notify(f"Group {result.action}: {detail}", type="positive", position="top")
+                    catalog.refresh()
+                except CatalogError as error:
+                    notify_error(error)
+
+            with ui.card_actions().classes("justify-end"):
+                ui.button("Cancel", on_click=dialog.close).props("flat no-caps")
+                ui.button("Apply", icon="drive_file_move", on_click=apply_transfer).props("unelevated no-caps")
+        dialog.open()
+
+    def shift_group(group_id: int, direction: int) -> None:
+        try:
+            with get_session() as session:
+                move_group_position(session, group_id, direction)
+            catalog.refresh()
+        except CatalogError as error:
+            notify_error(error)
 
     def group_edit_dialog(group) -> None:
         with ui.dialog() as dialog, ui.card().classes("w-[min(460px,95vw)] p-2"):
@@ -1432,21 +1536,29 @@ def nutritionist_page() -> None:
                         "Exercises & advice", icon="self_improvement",
                         on_click=lambda pid=plan.id, name=patient.full_name: guidance_manager_dialog(pid, name),
                     ).props("outline no-caps")
-                    ui.button("New rule group", icon="add", on_click=group_dialog.open).props("flat no-caps")
+                    ui.button(
+                        "New rule group", icon="add",
+                        on_click=lambda: open_group_dialog("breakfast"),
+                    ).props("flat no-caps")
             with ui.card().classes("app-card w-full p-4"):
                 with ui.row().classes("w-full items-center gap-3"):
                     ui.icon("auto_awesome", color="primary", size="24px")
                     with ui.column().classes("gap-0 grow"):
                         ui.label("Fast nutritionist workflow").classes("font-black")
                         ui.label(
-                            f"{len(reusable_templates)} reusable template(s). Save a proven structure once, copy it to new patients, then adjust all portions together in the worksheet."
+                            f"{len(reusable_templates)} reusable template(s) and {len(MASTER_FOODS)} master foods. Reorder cards, copy or move a complete group between meals, then adjust patient portions."
                         ).classes("text-sm subtle")
             for meal_type in MEAL_TYPES:
                 typed_groups = [g for g in groups if g.meal_type == meal_type]
                 with ui.column().classes("w-full gap-3"):
-                    with ui.row().classes("items-center gap-2"):
-                        ui.label(meal_type.title()).classes("text-2xl font-black")
-                        ui.badge(f"{len(typed_groups)} groups").props("outline color=grey-7")
+                    with ui.row().classes("w-full items-center justify-between gap-2"):
+                        with ui.row().classes("items-center gap-2"):
+                            ui.label(meal_type.title()).classes("text-2xl font-black")
+                            ui.badge(f"{len(typed_groups)} groups").props("outline color=grey-7")
+                        ui.button(
+                            f"Add group to {meal_type.title()}", icon="add",
+                            on_click=lambda mt=meal_type: open_group_dialog(mt),
+                        ).props("flat dense no-caps color=primary")
                     with ui.grid(columns=2).classes("w-full gap-4 max-md:grid-cols-1"):
                         for group in typed_groups:
                             with ui.card().classes("app-card p-4"):
@@ -1458,8 +1570,20 @@ def nutritionist_page() -> None:
                                             if group.required else "Optional · full prescribed amount"
                                         ).classes("text-xs subtle")
                                     with ui.row().classes("gap-0"):
+                                        ui.button(
+                                            icon="arrow_upward",
+                                            on_click=lambda gid=group.id: shift_group(gid, -1),
+                                        ).props("flat dense round color=grey-7").tooltip("Move block up")
+                                        ui.button(
+                                            icon="arrow_downward",
+                                            on_click=lambda gid=group.id: shift_group(gid, 1),
+                                        ).props("flat dense round color=grey-7").tooltip("Move block down")
                                         ui.button(icon="edit", on_click=lambda g=group: group_edit_dialog(g)).props("flat dense round color=grey-7")
                                         ui.button(icon="delete_outline", on_click=lambda g=group: confirm_dialog("Delete rule group?", f"This removes {g.name} only from {patient.full_name}'s plan.", lambda: remove_group(g.id))).props("flat dense round color=negative")
+                                ui.button(
+                                    "Copy / move block", icon="drive_file_move",
+                                    on_click=lambda g=group: transfer_group_dialog(g),
+                                ).props("flat dense no-caps color=primary").classes("self-start")
                                 if not group.options:
                                     ui.label("No options—generation is blocked for this required group.").classes("text-sm text-negative py-4")
                                 for option in group.options:
@@ -1471,7 +1595,10 @@ def nutritionist_page() -> None:
                                             ui.badge(f"{option.quantity:g} {option.unit}").props("outline color=primary")
                                             ui.button(icon="edit", on_click=lambda gid=group.id, o=option: option_dialog(gid, o)).props("flat dense round color=grey-7")
                                             ui.button(icon="close", on_click=lambda o=option: confirm_dialog("Delete food option?", f"Remove {o.name} from this patient?", lambda: remove_option(o.id))).props("flat dense round color=negative")
-                                ui.button("Add option", icon="add", on_click=lambda gid=group.id: option_dialog(gid)).props("flat no-caps color=primary").classes("self-start")
+                                ui.button(
+                                    "Add from master list", icon="playlist_add",
+                                    on_click=lambda gid=group.id: option_dialog(gid),
+                                ).props("flat no-caps color=primary").classes("self-start")
     catalog()
 
 
