@@ -4,6 +4,7 @@ from meal_planner.models import DietPlan, MealGroup, MealOption, PatientAssignme
 from meal_planner.seed import create_patient_plan
 from meal_planner.services.auth import assign_patient, authenticate, create_user
 from meal_planner.services.catalog import update_option
+from meal_planner.services.rules import groups_for, validate_meal
 
 
 def test_patient_registration_and_login(session):
@@ -48,3 +49,19 @@ def test_exact_quantities_are_isolated_per_patient_plan(session):
     )).first()
     assert second_chicken.quantity == 120
     assert original_chicken.quantity == 90
+
+    second_groups = groups_for(session, second_plan.id, "breakfast")
+    original_groups = groups_for(session, original_plan.id, "breakfast")
+
+    def half_chicken_meal(groups):
+        selections = {group.id: group.options[0].id for group in groups if group.required}
+        protein = next(group for group in groups if group.name == "Protein")
+        eggs = next(option for option in protein.options if option.name == "Eggs")
+        chicken = next(option for option in protein.options if option.name == "Chicken breast")
+        selections[protein.id] = {eggs.id: 0.5, chicken.id: 0.5}
+        return validate_meal(groups, selections)
+
+    second_meal = half_chicken_meal(second_groups)
+    original_meal = half_chicken_meal(original_groups)
+    assert next(item.quantity for item in second_meal if item.option_name == "Chicken breast") == 60
+    assert next(item.quantity for item in original_meal if item.option_name == "Chicken breast") == 45

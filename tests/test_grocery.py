@@ -47,3 +47,24 @@ def test_mixed_meal_groceries_keep_each_scaled_ingredient(session):
     assert totals[("Mushrooms", "cup")] == 0.5
     assert totals[("Zucchini", "cup")] == 0.5
     assert all(item.portion == 0.5 for item in meal.items)
+
+
+def test_four_quarter_vegetables_are_aggregated_exactly(session):
+    plan = session.exec(select(DietPlan)).first()
+    groups = groups_for(session, plan.id, "lunch")
+    selections = {group.id: group.options[0].id for group in groups}
+    vegetables = next(group for group in groups if group.name == "Vegetables")
+    selections[vegetables.id] = {option.id: 1 / 4 for option in vegetables.options[:4]}
+
+    meal = assign_meal(
+        session, plan.id, date(2026, 8, 17), "lunch", validate_meal(groups, selections)
+    )
+    totals = {
+        (row["ingredient"], row["unit"]): row["quantity"]
+        for row in aggregate_groceries([meal])
+    }
+
+    assert totals[("Mushrooms", "cup")] == 0.25
+    assert totals[("Zucchini", "cup")] == 0.25
+    assert totals[("Carrots", "cup")] == 0.25
+    assert totals[("Broccoli", "cup")] == 0.25

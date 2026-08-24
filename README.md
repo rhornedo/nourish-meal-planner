@@ -12,7 +12,7 @@ A free, open-source meal planner for patients, nutritionists, and practice admin
 - Rule-based breakfast, lunch, and dinner formulas
 - Exact quantities and units on every option
 - Strict centralized validation (the UI cannot bypass the diet)
-- Flexible equivalents: one full option or two different half-options within a required group
+- Flexible equivalents: combine halves, thirds, quarters, or fifths within a required group
 - Random generation that avoids immediately repeating the same combination
 - Per-group replacement (change only protein, carbohydrate, fruit, or an optional extra)
 - “Build my own” meals using only the patient's approved options
@@ -106,7 +106,9 @@ The easiest starting point is `meal_planner/seed.py`. Existing databases are pre
 
 Quantities are grocery quantities, not free-form text. Ingredients aggregate only when both the normalized ingredient name and unit match. For example, two 90 g panela meals become 180 g; grams are never silently combined with pieces.
 
-Required meal groups always total exactly one prescribed equivalent. A patient can choose one full option or two different halves (for example, 0.5 cup rice plus 0.5 cup beans, or 75 g chicken plus 75 g beef when each full protein option is 150 g). Optional extras keep their complete prescribed quantity. The grocery list stores and sums the scaled ingredient quantities.
+Required meal groups always total exactly one prescribed equivalent. A patient can choose one full option or combine up to five foods using halves, thirds, quarters, and fifths. Examples include 0.5 cup rice plus 0.5 cup beans; four vegetables at 0.25 cup each; or five different proteins at one fifth of each patient's prescribed full-equivalent amount. Optional extras keep their complete prescribed quantity. The grocery list stores and sums every scaled ingredient quantity.
+
+Every food option belongs to one patient's plan. If Patient A's breakfast chicken equivalent is 90 g and Patient B's is 120 g, selecting half chicken calculates 45 g for Patient A and 60 g for Patient B. Nutritionists choose a patient first, then add or edit that patient's groups, foods, quantities, and units independently.
 
 ## Put it online with Neon + Render
 

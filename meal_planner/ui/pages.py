@@ -22,6 +22,21 @@ from .theme import apply_theme, confirm_dialog, empty_state, shell
 
 MEAL_TYPES = ["breakfast", "lunch", "dinner"]
 UNITS = ["g", "kg", "ml", "l", "piece", "slice", "cup", "can", "tbsp", "tsp"]
+PORTION_CHOICES = {
+    0: "Not used",
+    1 / 5: "One fifth (⅕)",
+    1 / 4: "One quarter (¼)",
+    1 / 3: "One third (⅓)",
+    1 / 2: "One half (½)",
+    1.0: "Full",
+}
+PORTION_SYMBOLS = {
+    1 / 5: "⅕",
+    1 / 4: "¼",
+    1 / 3: "⅓",
+    1 / 2: "½",
+    1.0: "Full",
+}
 
 
 def notify_error(error: Exception) -> None:
@@ -164,10 +179,14 @@ def patient_page() -> None:
         return selections
 
     def portion_name(portion: float) -> str:
-        return "½" if portion == 0.5 else "Full"
+        return next(
+            (label for value, label in PORTION_SYMBOLS.items() if abs(portion - value) < 1e-6),
+            f"{portion:g}×",
+        )
 
     def saved_item_name(item) -> str:
-        return f"½ {item.option_name}" if item.portion == 0.5 else item.option_name
+        prefix = portion_name(item.portion)
+        return item.option_name if prefix == "Full" else f"{prefix} {item.option_name}"
 
     def apply_selections(selections) -> bool:
         try:
@@ -192,7 +211,7 @@ def patient_page() -> None:
             with ui.card_section():
                 ui.label(f"Change {group.name.lower()}").classes("text-2xl font-black")
                 ui.label(
-                    "Choose one Full option or two different Half options."
+                    "Combine up to five foods. Their portions must add to exactly 1 full equivalent."
                     if group.required else "This extra is optional and uses its full prescribed quantity."
                 ).classes("subtle")
 
@@ -202,13 +221,10 @@ def patient_page() -> None:
                         with ui.column().classes("gap-0 grow"):
                             ui.label(option.name).classes("font-bold")
                             ui.label(f"Full amount: {option.quantity:g} {option.unit}").classes("text-xs subtle")
-                        choices = {0: "Not used"}
-                        if group.required:
-                            choices[0.5] = "Half"
-                        choices[1.0] = "Full"
+                        choices = PORTION_CHOICES if group.required else {0: "Not used", 1.0: "Full"}
                         controls[option.id] = ui.select(
                             choices, value=current.get(option.id, 0), label="Portion",
-                        ).props("outlined dense options-dense").classes("w-32")
+                        ).props("outlined dense options-dense").classes("w-44")
 
             def use_group_mix() -> None:
                 selections = draft_selections()
@@ -234,7 +250,7 @@ def patient_page() -> None:
         with ui.dialog() as builder, ui.card().classes("w-[min(680px,96vw)] max-h-[92vh] p-2"):
             with ui.card_section():
                 ui.label("Build your own meal").classes("text-2xl font-black")
-                ui.label("For each required group, choose one Full option or two Half options.").classes("subtle")
+                ui.label("Every required group must add up to exactly 1 full equivalent.").classes("subtle")
             with ui.scroll_area().classes("w-full h-[62vh] px-4"):
                 with ui.column().classes("w-full gap-4 pb-3"):
                     for group in groups:
@@ -242,7 +258,7 @@ def patient_page() -> None:
                         with ui.card().classes("w-full bg-slate-50 p-3 shadow-none"):
                             ui.label(group.name).classes("text-lg font-black")
                             ui.label(
-                                "Must total 1: one Full or two Halves"
+                                "Must total 1 · mix halves, thirds, quarters, or fifths"
                                 if group.required else "Optional: leave unused or select Full"
                             ).classes("text-xs subtle mb-1")
                             for option in group.options:
@@ -250,15 +266,12 @@ def patient_page() -> None:
                                     with ui.column().classes("gap-0 grow"):
                                         ui.label(option.name).classes("font-bold")
                                         ui.label(f"Full amount: {option.quantity:g} {option.unit}").classes("text-xs subtle")
-                                    choices = {0: "Not used"}
-                                    if group.required:
-                                        choices[0.5] = "Half"
-                                    choices[1.0] = "Full"
+                                    choices = PORTION_CHOICES if group.required else {0: "Not used", 1.0: "Full"}
                                     controls[group.id][option.id] = ui.select(
                                         choices,
                                         value=current.get(group.id, {}).get(option.id, 0),
                                         label="Portion",
-                                    ).props("outlined dense options-dense").classes("w-32")
+                                    ).props("outlined dense options-dense").classes("w-44")
 
             def use_manual() -> None:
                 selections = {
@@ -511,11 +524,11 @@ def nutritionist_page() -> None:
         with ui.dialog() as dialog, ui.card().classes("w-[min(520px,95vw)] p-2"):
             with ui.card_section():
                 ui.label("Edit food option" if option else "Add food option").classes("text-2xl font-black")
-                ui.label("The exact quantity applies only to this patient's plan.").classes("subtle")
+                ui.label("Set this patient's full-equivalent amount. Meal fractions scale from it.").classes("subtle")
                 option_name = ui.input("Patient-facing name", value=option.name if option else "").classes("w-full mt-4")
                 ingredient = ui.input("Grocery ingredient", value=option.ingredient if option else "").classes("w-full")
                 with ui.row().classes("w-full gap-3"):
-                    quantity = ui.number("Quantity", value=option.quantity if option else None, min=0, step=1).classes("grow")
+                    quantity = ui.number("Full-equivalent quantity", value=option.quantity if option else None, min=0, step=0.1).classes("grow")
                     unit = ui.select(UNITS, value=option.unit if option else "g", label="Unit").classes("grow")
 
             def save_option() -> None:
@@ -611,7 +624,7 @@ def nutritionist_page() -> None:
                                     with ui.column().classes("gap-0"):
                                         ui.label(group.name).classes("text-lg font-black")
                                         ui.label(
-                                            "One full option or two half-options"
+                                            "Patient-specific portions totaling 1 equivalent"
                                             if group.required else "Optional · full prescribed amount"
                                         ).classes("text-xs subtle")
                                     with ui.row().classes("gap-0"):

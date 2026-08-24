@@ -110,6 +110,27 @@ def test_required_groups_allow_two_exact_halves(session):
     assert [item.quantity for item in vegetable_items] == [0.5, 0.5]
 
 
+def test_required_groups_allow_quarters_and_fifths_that_total_one(session):
+    plan = session.exec(select(DietPlan)).first()
+    groups = groups_for(session, plan.id, "lunch")
+    selections = {group.id: group.options[0].id for group in groups}
+    protein = next(group for group in groups if group.name == "Protein")
+    vegetables = next(group for group in groups if group.name == "Vegetables")
+    selections[protein.id] = {option.id: 1 / 5 for option in protein.options[:5]}
+    selections[vegetables.id] = {option.id: 1 / 4 for option in vegetables.options[:4]}
+
+    items = validate_meal(groups, selections)
+    protein_items = [item for item in items if item.group_name == "Protein"]
+    vegetable_items = [item for item in items if item.group_name == "Vegetables"]
+
+    assert len(protein_items) == 5
+    assert all(item.portion == 1 / 5 for item in protein_items)
+    assert [item.quantity for item in protein_items[:4]] == [30, 30, 30, 30]
+    assert protein_items[4].quantity == 22
+    assert len(vegetable_items) == 4
+    assert all(item.quantity == 0.25 for item in vegetable_items)
+
+
 @pytest.mark.parametrize("portions", [(0.5,), (1.0, 0.5)])
 def test_required_group_rejects_incomplete_or_excess_mix(session, portions):
     plan = session.exec(select(DietPlan)).first()
@@ -119,7 +140,7 @@ def test_required_group_rejects_incomplete_or_excess_mix(session, portions):
     selections[protein.id] = {
         option.id: portion for option, portion in zip(protein.options, portions)
     }
-    with pytest.raises(MealValidationError, match="must total one full portion"):
+    with pytest.raises(MealValidationError, match="must total exactly 1 full equivalent"):
         validate_meal(groups, selections)
 
 
