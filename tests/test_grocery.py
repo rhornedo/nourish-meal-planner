@@ -26,3 +26,24 @@ def test_grocery_aggregation_sums_exact_quantities(session):
     assert totals[("Panela Cheese", "g")] == 180
     assert totals[("Avocado", "g")] == 60
 
+
+def test_mixed_meal_groceries_keep_each_scaled_ingredient(session):
+    plan = session.exec(select(DietPlan)).first()
+    groups = groups_for(session, plan.id, "lunch")
+    selections = {}
+    for group in groups:
+        first, second = group.options[:2]
+        selections[group.id] = {first.id: 0.5, second.id: 0.5}
+
+    start = week_start(date(2026, 8, 19))
+    meal = assign_meal(session, plan.id, start, "lunch", validate_meal(groups, selections))
+    groceries = aggregate_groceries([meal])
+    totals = {(row["ingredient"], row["unit"]): row["quantity"] for row in groceries}
+
+    assert totals[("Cooked Chicken Breast", "g")] == 75
+    assert totals[("Cooked Lean Beef", "g")] == 75
+    assert totals[("Cooked Steamed Rice", "cup")] == 0.5
+    assert totals[("Cooked Pasta Without Oil", "cup")] == 0.5
+    assert totals[("Mushrooms", "cup")] == 0.5
+    assert totals[("Zucchini", "cup")] == 0.5
+    assert all(item.portion == 0.5 for item in meal.items)

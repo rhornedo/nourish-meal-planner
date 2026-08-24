@@ -157,62 +157,120 @@ def patient_page() -> None:
         return
     state = {"week": week_start(), "draft": [], "signature": None, "day": date.today(), "meal_type": "breakfast"}
 
-    def apply_selections(selections: dict[int, int | None]) -> None:
+    def draft_selections() -> dict[int, dict[int, float]]:
+        selections: dict[int, dict[int, float]] = {}
+        for item in state["draft"]:
+            selections.setdefault(item.group_id, {})[item.option_id] = item.portion
+        return selections
+
+    def portion_name(portion: float) -> str:
+        return "½" if portion == 0.5 else "Full"
+
+    def saved_item_name(item) -> str:
+        return f"½ {item.option_name}" if item.portion == 0.5 else item.option_name
+
+    def apply_selections(selections) -> bool:
         try:
             with get_session() as session:
                 state["draft"] = validate_meal(groups_for(session, plan.id, state["meal_type"]), selections)
                 state["signature"] = meal_signature(state["draft"])
             render_draft.refresh()
+            return True
         except MealValidationError as error:
             notify_error(error)
+            return False
 
     def choose_group_option(group_id: int) -> None:
         with get_session() as session:
             groups = groups_for(session, plan.id, state["meal_type"])
             group = next(g for g in groups if g.id == group_id)
             options = list(group.options)
+        current = draft_selections().get(group_id, {})
+        controls = {}
 
-        with ui.dialog() as picker, ui.card().classes("w-[min(460px,95vw)] p-2"):
+        with ui.dialog() as picker, ui.card().classes("w-[min(560px,95vw)] p-2"):
             with ui.card_section():
-                ui.label(f"Choose {group.name.lower()}").classes("text-2xl font-black")
-                ui.label("Only options approved for your personal plan are shown.").classes("subtle")
+                ui.label(f"Change {group.name.lower()}").classes("text-2xl font-black")
+                ui.label(
+                    "Choose one Full option or two different Half options."
+                    if group.required else "This extra is optional and uses its full prescribed quantity."
+                ).classes("subtle")
 
-            def choose(option_id: int | None) -> None:
-                selections = {item.group_id: item.option_id for item in state["draft"]}
-                selections[group_id] = option_id
-                apply_selections(selections)
-                picker.close()
-
-            with ui.column().classes("w-full px-4 pb-4 gap-2"):
+            with ui.column().classes("w-full px-4 pb-2 gap-2"):
                 for option in options:
-                    ui.button(
-                        f"{option.name} · {option.quantity:g} {option.unit}",
-                        icon="restaurant_menu", on_click=lambda oid=option.id: choose(oid),
-                    ).props("outline no-caps align=left").classes("w-full")
-                if not group.required:
-                    ui.button("No extra", icon="remove_circle_outline", on_click=lambda: choose(None)).props("flat no-caps").classes("w-full")
+                    with ui.row().classes("food-row w-full items-center justify-between gap-3 py-2"):
+                        with ui.column().classes("gap-0 grow"):
+                            ui.label(option.name).classes("font-bold")
+                            ui.label(f"Full amount: {option.quantity:g} {option.unit}").classes("text-xs subtle")
+                        choices = {0: "Not used"}
+                        if group.required:
+                            choices[0.5] = "Half"
+                        choices[1.0] = "Full"
+                        controls[option.id] = ui.select(
+                            choices, value=current.get(option.id, 0), label="Portion",
+                        ).props("outlined dense options-dense").classes("w-32")
+
+            def use_group_mix() -> None:
+                selections = draft_selections()
+                chosen = {
+                    option_id: float(control.value)
+                    for option_id, control in controls.items()
+                    if control.value and float(control.value) > 0
+                }
+                selections[group_id] = chosen
+                if apply_selections(selections):
+                    picker.close()
+
+            with ui.card_actions().classes("justify-end px-4 pb-4"):
+                ui.button("Cancel", on_click=picker.close).props("flat no-caps")
+                ui.button("Apply", icon="check", on_click=use_group_mix).props("unelevated no-caps")
         picker.open()
 
     def manual_builder() -> None:
         with get_session() as session:
             groups = groups_for(session, plan.id, state["meal_type"])
-        current = {item.group_id: item.option_id for item in state["draft"]}
-        controls = {}
-        with ui.dialog() as builder, ui.card().classes("w-[min(560px,95vw)] p-2"):
+        current = draft_selections()
+        controls: dict[int, dict[int, object]] = {}
+        with ui.dialog() as builder, ui.card().classes("w-[min(680px,96vw)] max-h-[92vh] p-2"):
             with ui.card_section():
                 ui.label("Build your own meal").classes("text-2xl font-black")
-                ui.label("Pick one approved option from each required group.").classes("subtle mb-3")
-                for group in groups:
-                    choices = {option.id: f"{option.name} · {option.quantity:g} {option.unit}" for option in group.options}
-                    if not group.required:
-                        choices[0] = "No extra"
-                    controls[group.id] = ui.select(
-                        choices, value=current.get(group.id, 0 if not group.required else None), label=group.name,
-                    ).classes("w-full")
+                ui.label("For each required group, choose one Full option or two Half options.").classes("subtle")
+            with ui.scroll_area().classes("w-full h-[62vh] px-4"):
+                with ui.column().classes("w-full gap-4 pb-3"):
+                    for group in groups:
+                        controls[group.id] = {}
+                        with ui.card().classes("w-full bg-slate-50 p-3 shadow-none"):
+                            ui.label(group.name).classes("text-lg font-black")
+                            ui.label(
+                                "Must total 1: one Full or two Halves"
+                                if group.required else "Optional: leave unused or select Full"
+                            ).classes("text-xs subtle mb-1")
+                            for option in group.options:
+                                with ui.row().classes("food-row w-full items-center justify-between gap-3 py-2"):
+                                    with ui.column().classes("gap-0 grow"):
+                                        ui.label(option.name).classes("font-bold")
+                                        ui.label(f"Full amount: {option.quantity:g} {option.unit}").classes("text-xs subtle")
+                                    choices = {0: "Not used"}
+                                    if group.required:
+                                        choices[0.5] = "Half"
+                                    choices[1.0] = "Full"
+                                    controls[group.id][option.id] = ui.select(
+                                        choices,
+                                        value=current.get(group.id, {}).get(option.id, 0),
+                                        label="Portion",
+                                    ).props("outlined dense options-dense").classes("w-32")
 
             def use_manual() -> None:
-                apply_selections({gid: value if value != 0 else None for gid, control in controls.items() if (value := control.value) is not None})
-                builder.close()
+                selections = {
+                    group_id: {
+                        option_id: float(control.value)
+                        for option_id, control in group_controls.items()
+                        if control.value and float(control.value) > 0
+                    }
+                    for group_id, group_controls in controls.items()
+                }
+                if apply_selections(selections):
+                    builder.close()
 
             with ui.card_actions().classes("justify-end"):
                 ui.button("Cancel", on_click=builder.close).props("flat no-caps")
@@ -230,12 +288,12 @@ def patient_page() -> None:
                     groups = groups_for(session, plan.id, meal_type)
                     selections = {}
                     for group in groups:
-                        saved_item = next((item for item in saved.items if item.group_name == group.name), None)
-                        if saved_item:
+                        group_selection = {}
+                        for saved_item in (item for item in saved.items if item.group_name == group.name):
                             option = next((candidate for candidate in group.options if candidate.name == saved_item.option_name), None)
-                            selections[group.id] = option.id if option else None
-                        elif not group.required:
-                            selections[group.id] = None
+                            if option:
+                                group_selection[option.id] = saved_item.portion
+                        selections[group.id] = group_selection
                     state["draft"] = validate_meal(groups, selections)
                     state["signature"] = meal_signature(state["draft"])
                 render_draft.refresh()
@@ -260,9 +318,12 @@ def patient_page() -> None:
         with get_session() as session:
             # Revalidate at the write boundary; UI state alone is never trusted.
             groups = groups_for(session, plan.id, state["meal_type"])
-            selections = {item.group_id: item.option_id for item in state["draft"]}
-            validated = validate_meal(groups, selections)
-            assign_meal(session, plan.id, state["day"], state["meal_type"], validated)
+            try:
+                validated = validate_meal(groups, draft_selections())
+                assign_meal(session, plan.id, state["day"], state["meal_type"], validated)
+            except MealValidationError as error:
+                notify_error(error)
+                return
         generator_dialog.close()
         ui.notify("Meal saved and groceries updated", type="positive", position="top")
         dashboard.refresh()
@@ -278,14 +339,20 @@ def patient_page() -> None:
             with ui.column().classes("w-full px-4 gap-2"):
                 if not state["draft"]:
                     ui.spinner("dots", size="35px").classes("self-center my-6")
+                grouped_items = []
                 for item in state["draft"]:
+                    if not grouped_items or grouped_items[-1][0] != item.group_id:
+                        grouped_items.append((item.group_id, item.group_name, []))
+                    grouped_items[-1][2].append(item)
+                for group_id, group_name, items in grouped_items:
                     with ui.row().classes("w-full items-center justify-between p-3 rounded-xl bg-slate-50"):
-                        with ui.column().classes("gap-0"):
-                            ui.label(item.group_name.upper()).classes("text-[10px] tracking-wider text-indigo-600 font-bold")
-                            ui.label(item.option_name).classes("font-bold")
-                        with ui.row().classes("items-center gap-1"):
-                            ui.badge(f"{item.quantity:g} {item.unit}").props("outline color=primary")
-                            ui.button("Change", icon="swap_horiz", on_click=lambda gid=item.group_id: choose_group_option(gid)).props("flat dense no-caps")
+                        with ui.column().classes("gap-1 min-w-0 grow"):
+                            ui.label(group_name.upper()).classes("text-[10px] tracking-wider text-indigo-600 font-bold")
+                            for item in items:
+                                with ui.row().classes("items-center gap-2"):
+                                    ui.label(f"{portion_name(item.portion)} {item.option_name}").classes("font-bold")
+                                    ui.badge(f"{item.quantity:g} {item.unit}").props("outline color=primary")
+                        ui.button("Change", icon="swap_horiz", on_click=lambda gid=group_id: choose_group_option(gid)).props("flat dense no-caps")
 
         render_draft()
         with ui.card_actions().classes("justify-between px-4 pb-4 pt-4"):
@@ -350,7 +417,7 @@ def patient_page() -> None:
                                     if saved:
                                         ui.button(icon="close", on_click=lambda mid=saved.id: delete_saved(mid)).props("flat dense round size=xs color=grey-6")
                                 if saved:
-                                    ui.label(" + ".join(item.option_name for item in saved.items)).classes("text-xs leading-snug")
+                                    ui.label(" + ".join(saved_item_name(item) for item in saved.items)).classes("text-xs leading-snug")
                                     ui.button("Edit meal", icon="edit", on_click=lambda d=day, mt=meal_type, sm=saved: open_generator(d, mt, sm)).props("flat dense no-caps color=primary").classes("self-start -ml-2")
                                 else:
                                     ui.button("Plan meal", icon="add", on_click=lambda d=day, mt=meal_type: open_generator(d, mt)).props("flat dense no-caps color=grey-7").classes("self-start -ml-2")
@@ -543,7 +610,10 @@ def nutritionist_page() -> None:
                                 with ui.row().classes("w-full items-start justify-between"):
                                     with ui.column().classes("gap-0"):
                                         ui.label(group.name).classes("text-lg font-black")
-                                        ui.label("Choose exactly one" if group.required else "Optional · zero or one").classes("text-xs subtle")
+                                        ui.label(
+                                            "One full option or two half-options"
+                                            if group.required else "Optional · full prescribed amount"
+                                        ).classes("text-xs subtle")
                                     with ui.row().classes("gap-0"):
                                         ui.button(icon="edit", on_click=lambda g=group: group_edit_dialog(g)).props("flat dense round color=grey-7")
                                         ui.button(icon="delete_outline", on_click=lambda g=group: confirm_dialog("Delete rule group?", f"This removes {g.name} only from {patient.full_name}'s plan.", lambda: remove_group(g.id))).props("flat dense round color=negative")

@@ -12,6 +12,7 @@ A free, open-source meal planner for patients, nutritionists, and practice admin
 - Rule-based breakfast, lunch, and dinner formulas
 - Exact quantities and units on every option
 - Strict centralized validation (the UI cannot bypass the diet)
+- Flexible equivalents: one full option or two different half-options within a required group
 - Random generation that avoids immediately repeating the same combination
 - Per-group replacement (change only protein, carbohydrate, fruit, or an optional extra)
 - “Build my own” meals using only the patient's approved options
@@ -104,6 +105,8 @@ tests/                           rule and grocery tests
 The easiest starting point is `meal_planner/seed.py`. Existing databases are preserved by the additive startup migration. In the app, nutritionists can switch patients and create/edit/delete groups and options without editing code.
 
 Quantities are grocery quantities, not free-form text. Ingredients aggregate only when both the normalized ingredient name and unit match. For example, two 90 g panela meals become 180 g; grams are never silently combined with pieces.
+
+Required meal groups always total exactly one prescribed equivalent. A patient can choose one full option or two different halves (for example, 0.5 cup rice plus 0.5 cup beans, or 75 g chicken plus 75 g beef when each full protein option is 150 g). Optional extras keep their complete prescribed quantity. The grocery list stores and sums the scaled ingredient quantities.
 
 ## Put it online with Neon + Render
 

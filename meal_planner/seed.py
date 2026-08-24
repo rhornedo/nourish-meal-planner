@@ -6,7 +6,16 @@ from .models import DietPlan, MealGroup, MealOption, PatientAssignment, PlannedM
 from .services.auth import create_user
 
 
-SEED_VERSION = 2
+SEED_VERSION = 3
+
+VEGETABLE_OPTIONS = [
+    ("Mushrooms", "mushrooms", 1, "cup"),
+    ("Zucchini", "zucchini", 1, "cup"),
+    ("Carrots", "carrots", 1, "cup"),
+    ("Broccoli", "broccoli", 1, "cup"),
+    ("Red bell pepper (pimiento rojo)", "red bell pepper", 1, "cup"),
+    ("Onion", "onion", 1, "cup"),
+]
 
 SEED_RULES = {
     "breakfast": [
@@ -23,7 +32,7 @@ SEED_RULES = {
             ("Oats (raw)", "raw oats", 80, "g"),
             ("Beans (cooked)", "cooked beans", 1, "cup"),
         ]),
-        ("Vegetables", True, [("Vegetables", "vegetables", 1, "cup")]),
+        ("Vegetables", True, VEGETABLE_OPTIONS),
         ("Dairy", True, [
             ("High-protein 1% milk", "high-protein 1% milk", 1, "cup"),
             ("SKYR", "SKYR", 250, "g"),
@@ -56,7 +65,7 @@ SEED_RULES = {
             ("Medium bolillo", "medium bolillo", 1, "piece"),
             ("Beans (cooked)", "cooked beans", 1, "cup"),
         ]),
-        ("Vegetables", True, [("Vegetables", "vegetables", 1, "cup")]),
+        ("Vegetables", True, VEGETABLE_OPTIONS),
     ],
     "dinner": [
         ("Protein / dairy", True, [
@@ -93,10 +102,8 @@ def add_seed_rules(session: Session, plan: DietPlan) -> None:
     session.add(plan)
 
 
-def upgrade_starter_rules(session: Session, plan: DietPlan) -> None:
-    """Replace the incomplete V1 starter catalog once without losing planned snapshots."""
-    if plan.seed_version >= SEED_VERSION:
-        return
+def _replace_incomplete_starter_rules(session: Session, plan: DietPlan) -> None:
+    """Replace the original incomplete catalog without losing planned snapshots."""
     groups = list(session.exec(select(MealGroup).where(MealGroup.plan_id == plan.id)).all())
     group_ids = {group.id for group in groups}
     option_ids = {option.id for group in groups for option in group.options}
@@ -110,6 +117,46 @@ def upgrade_starter_rules(session: Session, plan: DietPlan) -> None:
         session.delete(group)
     session.flush()
     add_seed_rules(session, plan)
+
+
+def _add_named_vegetables(session: Session, plan: DietPlan) -> None:
+    """Upgrade V2 vegetable choices without resetting nutritionist customizations."""
+    groups = session.exec(select(MealGroup).where(
+        MealGroup.plan_id == plan.id,
+        MealGroup.name == "Vegetables",
+        MealGroup.meal_type.in_(["breakfast", "lunch"]),
+    )).all()
+    for group in groups:
+        existing_by_name = {option.name: option for option in group.options}
+        generic = existing_by_name.get("Vegetables")
+        if (
+            generic
+            and generic.ingredient == "vegetables"
+            and generic.quantity == 1
+            and generic.unit == "cup"
+        ):
+            for item in session.exec(select(PlannedMealItem).where(PlannedMealItem.option_id == generic.id)).all():
+                item.option_id = None
+                session.add(item)
+            session.delete(generic)
+        for option_name, ingredient, quantity, unit in VEGETABLE_OPTIONS:
+            if option_name not in existing_by_name:
+                session.add(MealOption(
+                    group_id=group.id, name=option_name, ingredient=ingredient,
+                    quantity=quantity, unit=unit,
+                ))
+    plan.seed_version = SEED_VERSION
+    session.add(plan)
+
+
+def upgrade_starter_rules(session: Session, plan: DietPlan) -> None:
+    """Upgrade demo starter data while preserving patient-specific adjustments."""
+    if plan.seed_version >= SEED_VERSION:
+        return
+    if plan.seed_version < 2:
+        _replace_incomplete_starter_rules(session, plan)
+    else:
+        _add_named_vegetables(session, plan)
 
 
 def create_patient_plan(

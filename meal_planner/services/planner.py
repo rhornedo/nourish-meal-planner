@@ -32,7 +32,7 @@ def assign_meal(
             planned_meal_id=meal.id, group_name=item.group_name,
             group_id=item.group_id, option_id=item.option_id,
             option_name=item.option_name, ingredient=item.ingredient,
-            quantity=item.quantity, unit=item.unit,
+            quantity=item.quantity, unit=item.unit, portion=item.portion,
         ))
     session.commit()
     session.refresh(meal)

@@ -1,4 +1,5 @@
 from dataclasses import dataclass
+from math import comb, isclose
 import random
 
 from sqlmodel import Session, select
@@ -19,6 +20,12 @@ class ValidatedItem:
     ingredient: str
     quantity: float
     unit: str
+    portion: float = 1.0
+
+
+Selection = int | None | dict[int, float]
+MealSelections = dict[int, Selection]
+ALLOWED_PORTIONS = (0.5, 1.0)
 
 
 def groups_for(session: Session, plan_id: int, meal_type: str) -> list[MealGroup]:
@@ -32,8 +39,22 @@ def groups_for(session: Session, plan_id: int, meal_type: str) -> list[MealGroup
     return list(groups)
 
 
-def validate_meal(groups: list[MealGroup], selections: dict[int, int | None]) -> list[ValidatedItem]:
-    """Validate selections against the exact options belonging to each rule group."""
+def _normalize_selection(selection: Selection) -> dict[int, float]:
+    """Convert legacy single-option selections into the portion-aware format."""
+    if selection is None:
+        return {}
+    if isinstance(selection, int):
+        return {selection: 1.0}
+    return {int(option_id): float(portion) for option_id, portion in selection.items() if portion}
+
+
+def validate_meal(groups: list[MealGroup], selections: MealSelections) -> list[ValidatedItem]:
+    """Validate exact plan equivalents and scale every selected grocery quantity.
+
+    A required group must contain one full option or two different half-options.
+    Optional groups remain zero-or-one full option so extras cannot accidentally
+    change the nutritionist's prescribed amount.
+    """
     if not groups:
         raise MealValidationError("No diet rules exist for this meal type.")
     known_ids = {g.id for g in groups}
@@ -42,49 +63,72 @@ def validate_meal(groups: list[MealGroup], selections: dict[int, int | None]) ->
 
     result: list[ValidatedItem] = []
     for group in groups:
-        option_id = selections.get(group.id)
-        if option_id is None:
-            if group.required:
-                raise MealValidationError(f"Choose one option for {group.name}.")
-            continue
-        option = next((o for o in group.options if o.id == option_id), None)
-        if option is None:
+        portions = _normalize_selection(selections.get(group.id))
+        valid_option_ids = {option.id for option in group.options}
+        if any(option_id not in valid_option_ids for option_id in portions):
             raise MealValidationError(f"Invalid option for {group.name}.")
-        result.append(ValidatedItem(
-            group_id=group.id, group_name=group.name, option_id=option.id,
-            option_name=option.name, ingredient=option.ingredient,
-            quantity=option.quantity, unit=option.unit,
-        ))
+        if any(not any(isclose(portion, allowed) for allowed in ALLOWED_PORTIONS) for portion in portions.values()):
+            raise MealValidationError(f"{group.name} options can only be full or half portions.")
+
+        total = sum(portions.values())
+        if group.required:
+            if not isclose(total, 1.0):
+                raise MealValidationError(
+                    f"{group.name} must total one full portion: choose one full option or two halves."
+                )
+            if len(portions) not in (1, 2):
+                raise MealValidationError(f"Choose one full option or two different halves for {group.name}.")
+        elif portions and (len(portions) != 1 or not isclose(total, 1.0)):
+            raise MealValidationError(f"{group.name} is optional and must use its full prescribed quantity.")
+
+        for option in group.options:
+            portion = portions.get(option.id)
+            if portion is None:
+                continue
+            result.append(ValidatedItem(
+                group_id=group.id, group_name=group.name, option_id=option.id,
+                option_name=option.name, ingredient=option.ingredient,
+                quantity=option.quantity * portion, unit=option.unit, portion=portion,
+            ))
     return result
 
 
-def meal_signature(items: list[ValidatedItem]) -> tuple[int, ...]:
-    return tuple(sorted(item.option_id for item in items))
+def meal_signature(items: list[ValidatedItem]) -> tuple[tuple[int, int], ...]:
+    return tuple(sorted((item.option_id, round(item.portion * 100)) for item in items))
 
 
 def generate_meal(
-    groups: list[MealGroup], previous_signature: tuple[int, ...] | None = None,
+    groups: list[MealGroup], previous_signature: tuple[tuple[int, int], ...] | None = None,
     rng: random.Random | None = None,
 ) -> list[ValidatedItem]:
     rng = rng or random.Random()
     combinations = 1
     for group in groups:
-        combinations *= len(group.options) + (0 if group.required else 1)
+        if group.required:
+            combinations *= len(group.options) + comb(len(group.options), 2)
+        else:
+            combinations *= len(group.options) + 1
     if combinations == 0:
         raise MealValidationError("Every required group needs at least one option.")
 
     attempts = 20 if combinations > 1 and previous_signature else 1
     result: list[ValidatedItem] = []
     for _ in range(attempts):
-        selections: dict[int, int | None] = {}
+        selections: MealSelections = {}
         for group in groups:
-            choices: list[MealOption | None] = list(group.options)
-            if not group.required:
-                choices.append(None)
-            choice = rng.choice(choices)
-            selections[group.id] = choice.id if choice else None
+            options: list[MealOption] = list(group.options)
+            if group.required:
+                use_mix = len(options) >= 2 and rng.choice((False, True))
+                if use_mix:
+                    first, second = rng.sample(options, 2)
+                    selections[group.id] = {first.id: 0.5, second.id: 0.5}
+                else:
+                    choice = rng.choice(options)
+                    selections[group.id] = {choice.id: 1.0}
+            else:
+                choice = rng.choice([*options, None])
+                selections[group.id] = {choice.id: 1.0} if choice else None
         result = validate_meal(groups, selections)
         if meal_signature(result) != previous_signature:
             break
     return result
-

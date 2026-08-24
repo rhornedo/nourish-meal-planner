@@ -57,6 +57,7 @@ class PlannedMealItem(SQLModel, table=True):
     ingredient: str
     quantity: float
     unit: str
+    portion: float = 1.0
     planned_meal: Optional[PlannedMeal] = Relationship(back_populates="items")
 
 

@@ -17,7 +17,7 @@ def create_db_and_tables() -> None:
 
 
 def _migrate_legacy_database() -> None:
-    """Preserve V1 data while adding nullable ownership columns.
+    """Preserve existing data while adding backwards-compatible columns.
 
     New installations get the complete schema from SQLModel. Existing V1
     SQLite databases need these two additive columns before ORM queries run.
@@ -40,6 +40,8 @@ def _migrate_legacy_database() -> None:
                 connection.execute(text("ALTER TABLE plannedmealitem ADD COLUMN group_id INTEGER"))
             if "option_id" not in item_columns:
                 connection.execute(text("ALTER TABLE plannedmealitem ADD COLUMN option_id INTEGER"))
+            if "portion" not in item_columns:
+                connection.execute(text("ALTER TABLE plannedmealitem ADD COLUMN portion FLOAT NOT NULL DEFAULT 1.0"))
 
 
 def get_session() -> Session:
