@@ -26,6 +26,8 @@ def apply_theme() -> None:
           @media (max-width: 720px) {
             .page-shell { width: min(100% - 20px, 1180px); }
             .desktop-label { display: none; }
+            .nav-button { min-width: 42px !important; padding-inline: 8px !important; }
+            .nav-button .q-btn__content > span:not(.q-icon) { display: none; }
             .week-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
           }
           @media (max-width: 1100px) and (min-width: 721px) { .week-grid { grid-template-columns: repeat(4, minmax(0, 1fr)); } }
@@ -46,7 +48,11 @@ def shell(active: str, title: str, subtitle: str, user=None) -> None:
                     ui.label("Meal rules, made practical").classes("text-[11px] subtle desktop-label")
             with ui.row().classes("items-center gap-1"):
                 role_items = {
-                    "patient": [("My week", "/", "calendar_month", "patient")],
+                    "patient": [
+                        ("Today", "/today", "today", "today"),
+                        ("My week", "/", "calendar_month", "week"),
+                        ("Wellness", "/wellness", "self_improvement", "wellness"),
+                    ],
                     "nutritionist": [("Patients", "/nutritionist", "groups", "nutritionist")],
                     "admin": [("Admin", "/admin", "admin_panel_settings", "admin"), ("Patients", "/nutritionist", "groups", "nutritionist")],
                 }
@@ -54,12 +60,16 @@ def shell(active: str, title: str, subtitle: str, user=None) -> None:
                     props = "unelevated" if key == active else "flat"
                     color = "primary" if key == active else "grey-8"
                     ui.button(label, icon=icon, on_click=lambda p=path: ui.navigate.to(p)) \
-                        .props(f"{props} no-caps color={color}").classes("px-3")
+                        .props(f"{props} no-caps color={color}").classes("px-3 nav-button")
                 if user:
                     ui.button(user.full_name, icon="account_circle", on_click=lambda: ui.navigate.to("/profile")) \
                         .props("flat no-caps color=grey-8").classes("desktop-label")
     with ui.column().classes("page-shell gap-1 pt-8 pb-5"):
-        workspace = {"patient": "PATIENT WORKSPACE", "nutritionist": "NUTRITIONIST WORKSPACE", "admin": "ADMIN WORKSPACE"}.get(active, "NOURISH PLAN")
+        workspace = {
+            "patient": "PATIENT WORKSPACE", "today": "PATIENT WORKSPACE",
+            "week": "PATIENT WORKSPACE", "wellness": "PATIENT WORKSPACE",
+            "nutritionist": "NUTRITIONIST WORKSPACE", "admin": "ADMIN WORKSPACE",
+        }.get(active, "NOURISH PLAN")
         ui.label(workspace).classes("eyebrow")
         ui.label(title).classes("text-3xl sm:text-4xl font-black tracking-tight")
         ui.label(subtitle).classes("text-base subtle max-w-3xl")

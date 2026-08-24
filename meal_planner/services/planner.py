@@ -50,6 +50,16 @@ def meals_in_week(session: Session, plan_id: int, start: date) -> list[PlannedMe
     return list(meals)
 
 
+def meals_on_day(session: Session, plan_id: int, day: date) -> list[PlannedMeal]:
+    meals = session.exec(select(PlannedMeal).where(
+        PlannedMeal.plan_id == plan_id,
+        PlannedMeal.planned_date == day,
+    ).order_by(PlannedMeal.meal_type)).all()
+    for meal in meals:
+        _ = meal.items
+    return list(meals)
+
+
 def remove_meal(session: Session, meal_id: int) -> None:
     meal = session.get(PlannedMeal, meal_id)
     if meal:

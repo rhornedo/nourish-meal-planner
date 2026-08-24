@@ -9,6 +9,8 @@ A free, open-source meal planner for patients, nutritionists, and practice admin
 - Admin-managed patient-to-nutritionist assignments
 - Independent plan and exact quantities for every patient
 - Patient, nutritionist, admin, and profile pages
+- Patient-first **Today** view with large meal cards, food groups, and exact quantities
+- Separate **My week** and **Wellness** views for planning and daily follow-through
 - Rule-based breakfast, lunch, and dinner formulas
 - Exact quantities and units on every option
 - Strict centralized validation (the UI cannot bypass the diet)
@@ -20,6 +22,9 @@ A free, open-source meal planner for patients, nutritionists, and practice admin
 - Bulk patient portion worksheet with group scaling and fraction previews
 - One-click assignment to a day and meal slot
 - Weekly grocery aggregation, preserving units
+- Polished weekly PDF with daily meals, exact quantities, groceries, exercises, and reminders
+- Download plus the device share sheet (including AirDrop on compatible Apple devices)
+- Nutritionist-managed exercise guidance and patient advice/reminders with daily check-ins
 - SQLite locally; `DATABASE_URL` support for Neon Postgres
 - Seed breakfast rules: panela cheese is **90 g** and avocado is an optional **30 g** extra compatible with every breakfast protein
 
@@ -80,7 +85,7 @@ These accounts are never created in production. Production creates the first adm
 ## Tests
 
 ```bash
-pytest -q
+python -m pytest -q
 ```
 
 ## Project layout
@@ -94,11 +99,14 @@ meal_planner/
   seed.py                       editable starter diet
   services/
     auth.py                     password hashing, accounts, assignments
+    exports.py                  short-lived secure PDF download links
+    guidance.py                exercises, advice, and daily check-ins
+    pdf_export.py               printable weekly patient plan
     rules.py                    validation and generation
     planner.py                  weekly planning and groceries
     templates.py                reusable nutritionist plan templates
   ui/
-    pages.py                    patient/nutritionist pages
+    pages.py                    patient, nutritionist, wellness, and export pages
     theme.py                    visual shell and responsive style
 tests/                           rule and grocery tests
 ```
@@ -114,6 +122,10 @@ Required meal groups always total exactly one prescribed equivalent. A patient c
 Every food option belongs to one patient's plan. If Patient A's breakfast chicken equivalent is 90 g and Patient B's is 120 g, selecting half chicken calculates 45 g for Patient A and 60 g for Patient B. Nutritionists choose a patient first, then add or edit that patient's groups, foods, quantities, and units independently.
 
 Generated suggestions intentionally use one full option per required group. Mixed recipes are an explicit patient choice in **Build my own**, which opens blank and shows a live selected-versus-required equivalent total for every group.
+
+The patient landing page is **Today**. It shows each planned meal as a detailed card with its required groups, selected foods, portions, and exact quantities. **My week** keeps the compact seven-day planning view. **Wellness** collects assigned exercises and practical reminders, with checkboxes that reset each day.
+
+Patients can export the selected week from **Today** or **My week**. **Download PDF** saves a print-ready plan; **Share / AirDrop** opens the native share sheet where the browser and device support file sharing. On a Mac/browser combination that does not expose the share sheet, the app downloads the PDF so it can be shared from Finder with **Share → AirDrop**.
 
 For an efficient nutritionist workflow, customize one patient plan and save it as a reusable template. A new patient receives a deep, independent copy of all meal groups, foods, ingredients, units, and baseline quantities. Open **Portion worksheet** to adjust the copied patient's complete plan in one screen, optionally scale a group by percentage, and see automatic ½, ⅓, ¼, and ⅕ quantity references before saving everything together.
 

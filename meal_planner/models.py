@@ -76,3 +76,20 @@ class PatientAssignment(SQLModel, table=True):
     nutritionist_id: int = Field(foreign_key="user.id", primary_key=True)
     patient_id: int = Field(foreign_key="user.id", primary_key=True)
     created_at: datetime = Field(default_factory=lambda: datetime.now(UTC))
+
+
+class PatientGuidance(SQLModel, table=True):
+    id: Optional[int] = Field(default=None, primary_key=True)
+    plan_id: int = Field(foreign_key="dietplan.id", index=True)
+    category: str = Field(index=True)  # exercise or advice
+    title: str
+    details: str = ""
+    schedule: str = ""
+    sort_order: int = 0
+    active: bool = True
+
+
+class GuidanceCheckin(SQLModel, table=True):
+    guidance_id: int = Field(foreign_key="patientguidance.id", primary_key=True)
+    completed_on: date = Field(primary_key=True)
+    completed_at: datetime = Field(default_factory=lambda: datetime.now(UTC))

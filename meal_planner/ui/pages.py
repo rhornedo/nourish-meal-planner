@@ -1,19 +1,29 @@
 from datetime import date, timedelta
+import json
 import os
+import re
 
+from fastapi import HTTPException
+from fastapi.responses import Response
 from nicegui import app, ui
 from sqlmodel import select
 
 from ..database import get_session
-from ..models import DietPlan, MealGroup, PatientAssignment, User
+from ..models import DietPlan, MealGroup, PatientAssignment, PatientGuidance, User
 from ..seed import create_patient_plan
 from ..services.auth import AuthError, assign_patient, authenticate, create_user
 from ..services.catalog import (
     CatalogError, bulk_update_options, create_group, create_option, delete_group, delete_option,
     update_group, update_option,
 )
+from ..services.exports import get_pdf_export, register_pdf_export
+from ..services.guidance import (
+    GuidanceError, completed_guidance_ids, delete_guidance, guidance_for,
+    save_guidance, set_guidance_checkin,
+)
+from ..services.pdf_export import build_weekly_plan_pdf
 from ..services.planner import (
-    aggregate_groceries, assign_meal, meals_in_week, remove_meal, week_start,
+    aggregate_groceries, assign_meal, meals_in_week, meals_on_day, remove_meal, week_start,
 )
 from ..services.rules import (
     MealValidationError, generate_meal, groups_for, meal_signature, validate_meal,
@@ -45,12 +55,30 @@ PORTION_SYMBOLS = {
 }
 
 
+def display_portion(portion: float) -> str:
+    return next(
+        (label for value, label in PORTION_SYMBOLS.items() if abs(portion - value) < 1e-6),
+        f"{portion:g}x",
+    )
+
+
+def grouped_meal_items(meal) -> list[tuple[str, list]]:
+    groups: list[tuple[str, list]] = []
+    by_name: dict[str, list] = {}
+    for item in meal.items:
+        if item.group_name not in by_name:
+            by_name[item.group_name] = []
+            groups.append((item.group_name, by_name[item.group_name]))
+        by_name[item.group_name].append(item)
+    return groups
+
+
 def notify_error(error: Exception) -> None:
     ui.notify(str(error), type="negative", position="top")
 
 
 def role_home(role: str) -> str:
-    return {"patient": "/", "nutritionist": "/nutritionist", "admin": "/admin"}.get(role, "/login")
+    return {"patient": "/today", "nutritionist": "/nutritionist", "admin": "/admin"}.get(role, "/login")
 
 
 def logged_in_user() -> User | None:
@@ -78,6 +106,65 @@ def active_plan_for(session, patient_id: int) -> DietPlan | None:
         DietPlan.active == True,  # noqa: E712
         DietPlan.is_template == False,  # noqa: E712
     )).first()
+
+
+@app.get("/api/plan-pdf/{token}")
+def plan_pdf_download(token: str) -> Response:
+    request = get_pdf_export(token)
+    if not request:
+        raise HTTPException(status_code=404, detail="This PDF link expired. Create a new export.")
+    with get_session() as session:
+        plan = session.get(DietPlan, request.plan_id)
+        if not plan or plan.patient_id != request.user_id or plan.is_template:
+            raise HTTPException(status_code=403, detail="This PDF does not belong to the patient.")
+        meals = meals_in_week(session, plan.id, request.start)
+        groceries = aggregate_groceries(meals)
+        guidance = guidance_for(session, plan.id)
+        content = build_weekly_plan_pdf(plan, request.start, meals, groceries, guidance)
+    safe_name = re.sub(r"[^A-Za-z0-9_-]+", "-", plan.patient_name).strip("-") or "patient"
+    filename = f"{safe_name}-meal-plan-{request.start:%Y-%m-%d}.pdf"
+    return Response(
+        content=content,
+        media_type="application/pdf",
+        headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+    )
+
+
+def pdf_action_buttons(plan: DietPlan, user: User, start: date) -> None:
+    token = register_pdf_export(plan.id, user.id, start)
+    url = f"/api/plan-pdf/{token}"
+    safe_name = re.sub(r"[^A-Za-z0-9_-]+", "-", plan.patient_name).strip("-") or "patient"
+    filename = f"{safe_name}-meal-plan-{start:%Y-%m-%d}.pdf"
+    ui.button(
+        "Download PDF", icon="picture_as_pdf",
+        on_click=lambda: ui.download(url, filename),
+    ).props("outline no-caps")
+    share_script = f"""async () => {{
+        const url = {json.dumps(url)};
+        const filename = {json.dumps(filename)};
+        try {{
+            const response = await fetch(url);
+            if (!response.ok) throw new Error('PDF export failed');
+            const blob = await response.blob();
+            const file = new File([blob], filename, {{type: 'application/pdf'}});
+            if (navigator.share && (!navigator.canShare || navigator.canShare({{files: [file]}}))) {{
+                await navigator.share({{title: 'My Nourish Plan', files: [file]}});
+                return;
+            }}
+            const link = document.createElement('a');
+            link.href = URL.createObjectURL(blob);
+            link.download = filename;
+            link.click();
+            URL.revokeObjectURL(link.href);
+            alert('Native sharing is not available in this browser. The PDF was downloaded; open it in Finder and use Share > AirDrop.');
+        }} catch (error) {{
+            if (error && error.name === 'AbortError') return;
+            alert('Could not open the share sheet. Please use Download PDF instead.');
+        }}
+    }}"""
+    ui.button("Share / AirDrop", icon="ios_share").props("unelevated no-caps").on(
+        "click", js_handler=share_script
+    )
 
 
 def auth_card(title: str, subtitle: str):
@@ -162,6 +249,254 @@ def profile_page() -> None:
             ui.button("Sign out", icon="logout", on_click=logout).props("outline no-caps").classes("mt-5 self-start")
 
 
+@ui.page("/today")
+def today_page() -> None:
+    user = require_role("patient")
+    if not user:
+        return
+    apply_theme()
+    shell(
+        "today", "Today, clearly laid out",
+        "See every meal group, exact amount, exercise, and reminder without squeezing it into the weekly grid.", user,
+    )
+    with get_session() as session:
+        plan = active_plan_for(session, user.id)
+    if not plan:
+        with ui.card().classes("app-card page-shell p-6"):
+            empty_state("hourglass_top", "Your plan is not ready yet", "Your nutritionist can create your personal plan and guidance.")
+        return
+    state = {"day": date.today()}
+
+    def generate_for(meal_type: str) -> None:
+        try:
+            with get_session() as session:
+                existing = next(
+                    (meal for meal in meals_on_day(session, plan.id, state["day"]) if meal.meal_type == meal_type),
+                    None,
+                )
+                previous = None
+                if existing and all(item.option_id for item in existing.items):
+                    previous = tuple(sorted(
+                        (item.option_id, round(item.portion * 1_000_000)) for item in existing.items
+                    ))
+                generated = generate_meal(groups_for(session, plan.id, meal_type), previous)
+                assign_meal(session, plan.id, state["day"], meal_type, generated)
+            ui.notify(f"{meal_type.title()} ready", type="positive", position="top")
+            today_dashboard.refresh()
+        except MealValidationError as error:
+            notify_error(error)
+
+    def generate_missing() -> None:
+        try:
+            with get_session() as session:
+                existing_types = {
+                    meal.meal_type for meal in meals_on_day(session, plan.id, state["day"])
+                }
+                missing = [meal_type for meal_type in MEAL_TYPES if meal_type not in existing_types]
+                if not missing:
+                    ui.notify("All three meals are already planned", position="top")
+                    return
+                for meal_type in missing:
+                    generated = generate_meal(groups_for(session, plan.id, meal_type))
+                    assign_meal(session, plan.id, state["day"], meal_type, generated)
+            ui.notify(f"{len(missing)} meal{'s' if len(missing) != 1 else ''} ready", type="positive", position="top")
+            today_dashboard.refresh()
+        except MealValidationError as error:
+            notify_error(error)
+
+    def change_day(offset: int) -> None:
+        state["day"] += timedelta(days=offset)
+        today_dashboard.refresh()
+
+    def toggle_guidance(guidance_id: int, completed: bool) -> None:
+        with get_session() as session:
+            set_guidance_checkin(session, guidance_id, state["day"], completed)
+        today_dashboard.refresh()
+
+    def open_in_week(meal_type: str) -> None:
+        app.storage.user["planner_day"] = state["day"].isoformat()
+        app.storage.user["planner_meal_type"] = meal_type
+        ui.navigate.to("/")
+
+    @ui.refreshable
+    def today_dashboard() -> None:
+        day = state["day"]
+        with get_session() as session:
+            meals = meals_on_day(session, plan.id, day)
+            guidance = guidance_for(session, plan.id)
+            completed = completed_guidance_ids(session, plan.id, day)
+        meal_count = len(meals)
+        completed_count = len(completed)
+        with ui.column().classes("page-shell gap-5 pb-14"):
+            with ui.card().classes("app-card w-full p-5 bg-gradient-to-br from-indigo-50 to-white"):
+                with ui.row().classes("w-full items-center justify-between gap-4 flex-wrap"):
+                    with ui.row().classes("items-center gap-3"):
+                        ui.button(icon="chevron_left", on_click=lambda: change_day(-1)).props("flat round")
+                        with ui.column().classes("gap-0 min-w-48 text-center"):
+                            ui.label("TODAY" if day == date.today() else day.strftime("%A").upper()).classes("eyebrow")
+                            ui.label(day.strftime("%B %d, %Y")).classes("text-2xl font-black")
+                        ui.button(icon="chevron_right", on_click=lambda: change_day(1)).props("flat round")
+                    with ui.row().classes("gap-2"):
+                        if day != date.today():
+                            ui.button("Back to today", on_click=lambda: (state.update(day=date.today()), today_dashboard.refresh())).props("flat no-caps")
+                        ui.button("Fill missing meals", icon="auto_awesome", on_click=generate_missing).props("unelevated no-caps")
+            with ui.grid(columns=3).classes("w-full gap-4 max-sm:grid-cols-1"):
+                for icon, value, label, tint in (
+                    ("restaurant_menu", f"{meal_count}/3", "meals ready", "text-indigo-600 bg-indigo-50"),
+                    ("format_list_bulleted", str(sum(len(meal.items) for meal in meals)), "exact food portions", "text-teal-700 bg-teal-50"),
+                    ("task_alt", f"{completed_count}/{len(guidance)}", "wellness check-ins", "text-amber-700 bg-amber-50"),
+                ):
+                    with ui.row().classes("metric p-4 items-center gap-4"):
+                        with ui.element("div").classes(f"h-11 w-11 rounded-xl flex items-center justify-center {tint}"):
+                            ui.icon(icon, size="24px")
+                        with ui.column().classes("gap-0"):
+                            ui.label(value).classes("text-2xl font-black")
+                            ui.label(label).classes("text-sm subtle")
+
+            with ui.grid(columns=3).classes("w-full gap-4 max-lg:grid-cols-1"):
+                meal_visuals = {
+                    "breakfast": ("wb_sunny", "from-amber-50", "text-amber-700"),
+                    "lunch": ("light_mode", "from-teal-50", "text-teal-700"),
+                    "dinner": ("nights_stay", "from-indigo-50", "text-indigo-700"),
+                }
+                for meal_type in MEAL_TYPES:
+                    meal = next((saved for saved in meals if saved.meal_type == meal_type), None)
+                    icon, gradient, accent = meal_visuals[meal_type]
+                    with ui.card().classes(f"app-card w-full p-5 bg-gradient-to-b {gradient} to-white"):
+                        with ui.row().classes("w-full items-center justify-between"):
+                            with ui.row().classes("items-center gap-3"):
+                                with ui.element("div").classes(f"h-11 w-11 rounded-xl bg-white flex items-center justify-center {accent}"):
+                                    ui.icon(icon, size="24px")
+                                with ui.column().classes("gap-0"):
+                                    ui.label(meal_type.title()).classes("text-xl font-black")
+                                    ui.label("Complete formula" if meal else "Not planned yet").classes("text-xs subtle")
+                            if meal:
+                                ui.badge("On plan").props("color=positive")
+                        if not meal:
+                            empty_state("restaurant", "Choose your meal", "Generate a full-portion suggestion that follows every required group.")
+                            ui.button(
+                                f"Generate {meal_type}", icon="auto_awesome",
+                                on_click=lambda mt=meal_type: generate_for(mt),
+                            ).props("unelevated no-caps").classes("w-full")
+                            continue
+                        ui.separator().classes("my-3")
+                        for group_name, items in grouped_meal_items(meal):
+                            with ui.column().classes("w-full gap-1 py-2"):
+                                ui.label(group_name.upper()).classes("text-[10px] tracking-wider text-indigo-600 font-bold")
+                                for item in items:
+                                    with ui.row().classes("w-full items-center justify-between gap-2"):
+                                        prefix = display_portion(item.portion)
+                                        name = item.option_name if prefix == "Full" else f"{prefix} {item.option_name}"
+                                        ui.label(name).classes("font-bold min-w-0")
+                                        ui.badge(f"{item.quantity:g} {item.unit}").props("outline color=primary")
+                        with ui.row().classes("w-full gap-2 mt-3"):
+                            ui.button(
+                                "Another full option", icon="refresh",
+                                on_click=lambda mt=meal_type: generate_for(mt),
+                            ).props("outline no-caps").classes("grow")
+                            ui.button(
+                                "Fine tune", icon="tune",
+                                on_click=lambda mt=meal_type: open_in_week(mt),
+                            ).props("flat no-caps")
+
+            with ui.grid(columns=2).classes("w-full gap-4 max-md:grid-cols-1"):
+                for category, title, icon, color in (
+                    ("exercise", "Exercises", "fitness_center", "text-teal-700"),
+                    ("advice", "Advice and reminders", "tips_and_updates", "text-amber-700"),
+                ):
+                    items = [item for item in guidance if item.category == category]
+                    with ui.card().classes("app-card w-full p-5"):
+                        with ui.row().classes("items-center gap-2"):
+                            ui.icon(icon, size="24px").classes(color)
+                            ui.label(title).classes("text-xl font-black")
+                        if not items:
+                            empty_state(icon, f"No {title.lower()} yet", "Your nutritionist can add these to your personal plan.")
+                        for item in items[:4]:
+                            with ui.row().classes("food-row w-full items-start gap-3 py-3"):
+                                ui.checkbox(
+                                    value=item.id in completed,
+                                    on_change=lambda event, gid=item.id: toggle_guidance(gid, event.value),
+                                ).props("color=positive")
+                                with ui.column().classes("gap-0 grow"):
+                                    ui.label(item.title).classes("font-bold")
+                                    if item.schedule:
+                                        ui.label(item.schedule).classes("text-xs font-semibold text-indigo-600")
+                                    if item.details:
+                                        ui.label(item.details).classes("text-sm subtle")
+                        ui.button("Open wellness", icon="arrow_forward", on_click=lambda: ui.navigate.to("/wellness")).props("flat no-caps").classes("self-start")
+
+            with ui.card().classes("app-card w-full p-5"):
+                with ui.row().classes("w-full items-center justify-between gap-4 flex-wrap"):
+                    with ui.column().classes("gap-0"):
+                        ui.label("Take your plan with you").classes("text-xl font-black")
+                        ui.label("The PDF includes meals, exact groups and amounts, groceries, exercises, and reminders.").classes("text-sm subtle")
+                    with ui.row().classes("gap-2"):
+                        pdf_action_buttons(plan, user, week_start(day))
+                ui.label("Share opens the device share sheet when supported, including AirDrop on compatible Apple devices.").classes("text-xs subtle")
+    today_dashboard()
+
+
+@ui.page("/wellness")
+def wellness_page() -> None:
+    user = require_role("patient")
+    if not user:
+        return
+    apply_theme()
+    shell(
+        "wellness", "Exercises and reminders",
+        "Keep the non-meal parts of your plan visible, understandable, and easy to check off.", user,
+    )
+    with get_session() as session:
+        plan = active_plan_for(session, user.id)
+    if not plan:
+        return
+
+    def toggle(guidance_id: int, completed: bool) -> None:
+        with get_session() as session:
+            set_guidance_checkin(session, guidance_id, date.today(), completed)
+        wellness_content.refresh()
+
+    @ui.refreshable
+    def wellness_content() -> None:
+        with get_session() as session:
+            guidance = guidance_for(session, plan.id)
+            completed = completed_guidance_ids(session, plan.id, date.today())
+        with ui.column().classes("page-shell gap-5 pb-14"):
+            with ui.card().classes("app-card w-full p-5 bg-gradient-to-br from-teal-50 to-white"):
+                ui.label(f"{len(completed)} of {len(guidance)} completed today").classes("text-2xl font-black")
+                ui.linear_progress(value=len(completed) / len(guidance) if guidance else 0).props("rounded color=positive").classes("mt-2")
+            for category, title, description, icon in (
+                ("exercise", "Exercise guidance", "Movement assigned as part of your personal plan.", "fitness_center"),
+                ("advice", "Advice and reminders", "Practical instructions worth keeping visible throughout the day.", "tips_and_updates"),
+            ):
+                items = [item for item in guidance if item.category == category]
+                with ui.column().classes("w-full gap-3"):
+                    with ui.row().classes("items-center gap-2"):
+                        ui.icon(icon, size="26px").classes("text-indigo-600")
+                        with ui.column().classes("gap-0"):
+                            ui.label(title).classes("text-2xl font-black")
+                            ui.label(description).classes("text-sm subtle")
+                    if not items:
+                        with ui.card().classes("app-card w-full"):
+                            empty_state(icon, "Nothing assigned yet", "Your nutritionist can add items from the patient plan workspace.")
+                    with ui.grid(columns=2).classes("w-full gap-4 max-md:grid-cols-1"):
+                        for item in items:
+                            done = item.id in completed
+                            with ui.card().classes("app-card w-full p-5"):
+                                with ui.row().classes("w-full items-start gap-3"):
+                                    ui.checkbox(
+                                        value=done,
+                                        on_change=lambda event, gid=item.id: toggle(gid, event.value),
+                                    ).props("color=positive size=lg")
+                                    with ui.column().classes("gap-1 grow"):
+                                        ui.label(item.title).classes("text-lg font-black line-through text-slate-400" if done else "text-lg font-black")
+                                        if item.schedule:
+                                            ui.badge(item.schedule).props("outline color=primary")
+                                        if item.details:
+                                            ui.label(item.details).classes("text-sm subtle leading-relaxed")
+    wellness_content()
+
+
 @ui.page("/")
 def patient_page() -> None:
     user = require_role("patient")
@@ -169,7 +504,7 @@ def patient_page() -> None:
         return
     apply_theme()
     shell(
-        "patient", f"{user.full_name.split()[0]}'s week, exactly on plan",
+        "week", f"{user.full_name.split()[0]}'s week, exactly on plan",
         "Generate a complete meal, build one yourself, or replace only one group—all from your approved options.", user,
     )
     with get_session() as session:
@@ -178,7 +513,20 @@ def patient_page() -> None:
         with ui.card().classes("app-card page-shell p-6"):
             empty_state("hourglass_top", "Your plan is not ready yet", "An administrator must assign a nutritionist, who can then create your personal portions.")
         return
-    state = {"week": week_start(), "draft": [], "signature": None, "day": date.today(), "meal_type": "breakfast"}
+    initial_day = date.today()
+    stored_day = app.storage.user.pop("planner_day", None)
+    stored_meal_type = app.storage.user.pop("planner_meal_type", None)
+    if stored_day:
+        try:
+            initial_day = date.fromisoformat(stored_day)
+        except ValueError:
+            pass
+    initial_meal_type = stored_meal_type if stored_meal_type in MEAL_TYPES else "breakfast"
+    open_requested_meal = bool(stored_day and stored_meal_type in MEAL_TYPES)
+    state = {
+        "week": week_start(initial_day), "draft": [], "signature": None,
+        "day": initial_day, "meal_type": initial_meal_type,
+    }
 
     def draft_selections() -> dict[int, dict[int, float]]:
         selections: dict[int, dict[int, float]] = {}
@@ -442,10 +790,11 @@ def patient_page() -> None:
                 with ui.column().classes("gap-0"):
                     ui.label(f"{start:%B %d} – {start + timedelta(days=6):%B %d}").classes("text-xl font-black")
                     ui.label("Select a slot, then generate or build from approved options.").classes("text-sm subtle")
-                with ui.row().classes("gap-1"):
+                with ui.row().classes("gap-1 flex-wrap justify-end"):
                     ui.button(icon="chevron_left", on_click=lambda: change_week(-7)).props("flat round")
                     ui.button("Today", on_click=lambda: (state.update(week=week_start()), dashboard.refresh())).props("outline no-caps")
                     ui.button(icon="chevron_right", on_click=lambda: change_week(7)).props("flat round")
+                    pdf_action_buttons(plan, user, start)
             with ui.element("div").classes("week-grid"):
                 for offset in range(7):
                     day = start + timedelta(days=offset)
@@ -483,6 +832,20 @@ def patient_page() -> None:
                                 ui.label(str(row["ingredient"])).classes("font-medium")
                                 ui.label(f'{row["quantity"]:g} {row["unit"]}').classes("font-bold text-teal-700")
     dashboard()
+    if open_requested_meal:
+        with get_session() as session:
+            saved_to_open = next(
+                (
+                    meal for meal in meals_on_day(session, plan.id, initial_day)
+                    if meal.meal_type == initial_meal_type
+                ),
+                None,
+            )
+        ui.timer(
+            0.1,
+            lambda: open_generator(initial_day, initial_meal_type, saved_to_open),
+            once=True,
+        )
 
 
 @ui.page("/nutritionist")
@@ -737,6 +1100,101 @@ def nutritionist_page() -> None:
                 ui.button("Save all portions", icon="save", on_click=save_portions).props("unelevated no-caps")
         dialog.open()
 
+    def guidance_manager_dialog(plan_id: int, patient_name: str) -> None:
+        def item_form(item: PatientGuidance | None = None) -> None:
+            with ui.dialog() as form, ui.card().classes("w-[min(560px,95vw)] p-2"):
+                with ui.card_section():
+                    ui.label("Edit guidance" if item else "Add guidance").classes("text-2xl font-black")
+                    ui.label("This appears in the patient's Today, Wellness, and PDF views.").classes("subtle")
+                    category = ui.select(
+                        {"exercise": "Exercise", "advice": "Advice / reminder"},
+                        value=item.category if item else "exercise", label="Section",
+                    ).classes("w-full mt-4")
+                    title = ui.input("Title", value=item.title if item else "").classes("w-full")
+                    schedule = ui.input(
+                        "When / schedule", value=item.schedule if item else "",
+                        placeholder="e.g. Monday, Wednesday, Friday or After breakfast",
+                    ).classes("w-full")
+                    details = ui.textarea(
+                        "Helpful instructions", value=item.details if item else "",
+                        placeholder="Explain duration, sets, precautions, or the reminder in plain language.",
+                    ).classes("w-full")
+
+                def save_item() -> None:
+                    try:
+                        with get_session() as session:
+                            save_guidance(
+                                session, plan_id, category.value, title.value or "",
+                                details.value or "", schedule.value or "", item.id if item else None,
+                            )
+                        form.close()
+                        guidance_list.refresh()
+                        ui.notify("Patient guidance saved", type="positive", position="top")
+                    except GuidanceError as error:
+                        notify_error(error)
+
+                with ui.card_actions().classes("justify-end"):
+                    ui.button("Cancel", on_click=form.close).props("flat no-caps")
+                    ui.button("Save", icon="save", on_click=save_item).props("unelevated no-caps")
+            form.open()
+
+        def remove_item(guidance_id: int) -> None:
+            try:
+                with get_session() as session:
+                    delete_guidance(session, plan_id, guidance_id)
+                guidance_list.refresh()
+            except GuidanceError as error:
+                notify_error(error)
+
+        with ui.dialog() as dialog, ui.card().classes("w-[min(760px,96vw)] max-h-[92vh] p-2"):
+            with ui.card_section().classes("pb-2"):
+                ui.label("PATIENT GUIDANCE").classes("eyebrow")
+                ui.label(f"{patient_name}'s exercises and reminders").classes("text-2xl font-black")
+                ui.label("Keep instructions short, actionable, and specific to this patient.").classes("subtle")
+
+            @ui.refreshable
+            def guidance_list() -> None:
+                with get_session() as session:
+                    items = guidance_for(session, plan_id)
+                with ui.scroll_area().classes("w-full h-[58vh] px-4"):
+                    with ui.column().classes("w-full gap-3 pb-3"):
+                        if not items:
+                            empty_state("self_improvement", "No guidance yet", "Add the patient's exercises, advice, or recurring reminders.")
+                        for category, heading, icon in (
+                            ("exercise", "Exercises", "fitness_center"),
+                            ("advice", "Advice and reminders", "tips_and_updates"),
+                        ):
+                            category_items = [item for item in items if item.category == category]
+                            if not category_items:
+                                continue
+                            with ui.row().classes("items-center gap-2 mt-2"):
+                                ui.icon(icon).classes("text-indigo-600")
+                                ui.label(heading).classes("text-lg font-black")
+                            for item in category_items:
+                                with ui.card().classes("w-full bg-slate-50 p-4 shadow-none"):
+                                    with ui.row().classes("w-full items-start justify-between gap-3"):
+                                        with ui.column().classes("gap-1 grow"):
+                                            ui.label(item.title).classes("font-black")
+                                            if item.schedule:
+                                                ui.badge(item.schedule).props("outline color=primary")
+                                            if item.details:
+                                                ui.label(item.details).classes("text-sm subtle")
+                                        with ui.row().classes("gap-0"):
+                                            ui.button(icon="edit", on_click=lambda saved=item: item_form(saved)).props("flat dense round")
+                                            ui.button(
+                                                icon="delete_outline",
+                                                on_click=lambda saved=item: confirm_dialog(
+                                                    "Delete guidance?", saved.title,
+                                                    lambda: remove_item(saved.id),
+                                                ),
+                                            ).props("flat dense round color=negative")
+
+            guidance_list()
+            with ui.card_actions().classes("justify-between px-4 pb-4"):
+                ui.button("Close", on_click=dialog.close).props("flat no-caps")
+                ui.button("Add guidance", icon="add", on_click=lambda: item_form()).props("unelevated no-caps")
+        dialog.open()
+
     @ui.refreshable
     def catalog():
         with ui.column().classes("page-shell gap-5 pb-14"):
@@ -790,6 +1248,10 @@ def nutritionist_page() -> None:
                     ui.button(
                         "Save as template", icon="library_add",
                         on_click=lambda pid=plan.id, name=patient.full_name: save_as_template_dialog(pid, name),
+                    ).props("outline no-caps")
+                    ui.button(
+                        "Exercises & advice", icon="self_improvement",
+                        on_click=lambda pid=plan.id, name=patient.full_name: guidance_manager_dialog(pid, name),
                     ).props("outline no-caps")
                     ui.button("New rule group", icon="add", on_click=group_dialog.open).props("flat no-caps")
             with ui.card().classes("app-card w-full p-4"):
