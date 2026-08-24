@@ -31,7 +31,10 @@ ui.run(
     favicon="🍽️",
     host=os.getenv("HOST", "0.0.0.0"),
     port=int(os.getenv("PORT", "8080")),
-    reload=os.getenv("APP_ENV", "development") == "development",
+    # Keep reload opt-in. On macOS, the reload supervisor can occasionally
+    # race its child process and report "Address already in use" even when no
+    # other application owns the port.
+    reload=os.getenv("NICEGUI_RELOAD", "false").lower() in {"1", "true", "yes", "on"},
     show=False,
     storage_secret=os.getenv("STORAGE_SECRET", "local-development-secret-change-me"),
 )

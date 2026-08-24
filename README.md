@@ -57,6 +57,9 @@ Requires Python 3.11 or newer.
 
 If port 8080 is occupied, set `PORT=8081` in `.env` and open `http://localhost:8081`.
 
+Automatic NiceGUI reload is disabled by default to avoid duplicate port binding
+on macOS. You can opt in later with `NICEGUI_RELOAD=true` in `.env`.
+
 ### Local demo accounts
 
 Development mode creates these accounts automatically:
