@@ -26,12 +26,18 @@ def test_production_copy_rotates_starters_without_touching_source(tmp_path):
             email="richiehornedo@gmail.com", full_name="Ricardo Hornedo",
             password_hash=hash_password("private-password"), role="patient",
         ))
+        session.add(User(
+            email="old-test@example.com", full_name="Old Test",
+            password_hash=hash_password("private-password"), role="patient",
+        ))
         session.commit()
     source.dispose()
 
-    result = prepare_production_copy(source_path, output_path, credentials_path)
+    result = prepare_production_copy(
+        source_path, output_path, credentials_path, {"old-test@example.com"}
+    )
     assert result.credentials_rotated == 1
-    assert result.development_accounts_deactivated == 1
+    assert result.development_accounts_deactivated == 2
 
     source = create_engine(f"sqlite:///{source_path}")
     with Session(source) as session:
@@ -48,7 +54,11 @@ def test_production_copy_rotates_starters_without_touching_source(tmp_path):
         ricardo = session.exec(
             select(User).where(User.email == "richiehornedo@gmail.com")
         ).one()
+        old_test = session.exec(
+            select(User).where(User.email == "old-test@example.com")
+        ).one()
         assert demo.active is False
+        assert old_test.active is False
         assert not verify_password("ian12345", ian.password_hash)
         assert verify_password("private-password", ricardo.password_hash)
     production.dispose()

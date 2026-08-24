@@ -150,7 +150,8 @@ SQLite is only for local development. A free Render web service has an ephemeral
    python -m scripts.prepare_production_copy \
      --source meal_planner.db \
      --output /tmp/nourish-production.db \
-     --credentials outputs/nourish-production-access.txt
+     --credentials outputs/nourish-production-access.txt \
+     --deactivate-email patient@hola.com
    ```
 
    The credentials file is private to the current computer user and ignored by Git. Share each temporary password privately, then have the user change it from **Profile** after signing in.

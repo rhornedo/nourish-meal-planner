@@ -42,6 +42,7 @@ def prepare_production_copy(
     source_path: Path,
     output_path: Path,
     credentials_path: Path,
+    additional_deactivate: set[str] | None = None,
 ) -> PreparationResult:
     source_path = source_path.expanduser().resolve()
     output_path = output_path.expanduser().resolve()
@@ -62,13 +63,16 @@ def prepare_production_copy(
     engine = create_engine(
         f"sqlite:///{output_path}", connect_args={"check_same_thread": False}
     )
+    deactivated_emails = DEVELOPMENT_ONLY_EMAILS | {
+        email.strip().lower() for email in (additional_deactivate or set()) if email.strip()
+    }
     rotated: list[tuple[str, str, str]] = []
     deactivated = 0
     try:
         with Session(engine) as session:
             users = list(session.exec(select(User)).all())
             for user in users:
-                if user.email.lower() in DEVELOPMENT_ONLY_EMAILS and user.active:
+                if user.email.lower() in deactivated_emails and user.active:
                     user.active = False
                     session.add(user)
                     deactivated += 1
@@ -117,8 +121,14 @@ def main() -> None:
     parser.add_argument("--source", type=Path, default=Path("meal_planner.db"))
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--credentials", type=Path, required=True)
+    parser.add_argument(
+        "--deactivate-email", action="append", default=[],
+        help="Additional local/test account to deactivate in the production copy (repeatable)",
+    )
     args = parser.parse_args()
-    result = prepare_production_copy(args.source, args.output, args.credentials)
+    result = prepare_production_copy(
+        args.source, args.output, args.credentials, set(args.deactivate_email)
+    )
     print(
         "Production copy ready: "
         f"{result.credentials_rotated} starter password(s) rotated; "
