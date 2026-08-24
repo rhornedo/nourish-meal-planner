@@ -144,17 +144,27 @@ Inside a patient's rule editor, **Add from master list** searches common foods b
 SQLite is only for local development. A free Render web service has an ephemeral filesystem, so a public deployment must use Postgres for persistence.
 
 1. Create a free Neon project and copy its **direct** connection string.
-2. Transfer the current local accounts, password hashes, plans, guidance, and planned meals into the empty Neon database:
+2. Create a production-only database copy. This leaves the local database unchanged, deactivates the well-known demo accounts, and rotates any unchanged starter passwords for Ian, Sophia, and Brenda:
 
    ```bash
-   python -m scripts.migrate_sqlite_to_postgres --source meal_planner.db
+   python -m scripts.prepare_production_copy \
+     --source meal_planner.db \
+     --output /tmp/nourish-production.db \
+     --credentials outputs/nourish-production-access.txt
+   ```
+
+   The credentials file is private to the current computer user and ignored by Git. Share each temporary password privately, then have the user change it from **Profile** after signing in.
+3. Transfer the secured copy's accounts, password hashes, plans, guidance, and planned meals into the empty Neon database:
+
+   ```bash
+   python -m scripts.migrate_sqlite_to_postgres --source /tmp/nourish-production.db
    ```
 
    Paste the Neon string at the private prompt. The migration refuses to write to a non-empty target, copies everything in one transaction, and never prints the credential.
-3. Push this folder to GitHub.
-4. In Render, create a Blueprint from the repository. The included `render.yaml` configures the free Python service.
-5. When Render asks for `DATABASE_URL`, paste the same Neon connection string. Standard `postgresql://...` and explicit `postgresql+psycopg://...` URLs both work.
-6. Deploy. Render provides the public `onrender.com` URL; the generated `STORAGE_SECRET` protects app sessions and download links.
+4. Push this folder to GitHub.
+5. In Render, create a Blueprint from the repository. The included `render.yaml` configures the free Python service.
+6. When Render asks for `DATABASE_URL`, paste the same Neon connection string. Standard `postgresql://...` and explicit `postgresql+psycopg://...` URLs both work.
+7. Deploy. Render provides the public `onrender.com` URL; the generated `STORAGE_SECRET` protects app sessions and download links.
 
 The current clinic logins are preserved because their password hashes are migrated; no passwords belong in GitHub. For a completely fresh database instead, add `ADMIN_EMAIL`, `ADMIN_NAME`, and a strong `ADMIN_PASSWORD` as private Render environment variables before the first start.
 
