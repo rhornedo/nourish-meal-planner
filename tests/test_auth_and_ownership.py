@@ -1,0 +1,50 @@
+from sqlmodel import select
+
+from meal_planner.models import DietPlan, MealGroup, MealOption, PatientAssignment, User
+from meal_planner.seed import create_patient_plan
+from meal_planner.services.auth import assign_patient, authenticate, create_user
+from meal_planner.services.catalog import update_option
+
+
+def test_patient_registration_and_login(session):
+    patient = create_user(session, "new@example.com", "New Patient", "secret123", "patient")
+    logged_in = authenticate(session, "NEW@example.com", "secret123")
+    assert logged_in.id == patient.id
+    assert logged_in.role == "patient"
+
+
+def test_admin_created_nutritionist_can_be_assigned_patient(session):
+    nutritionist = create_user(session, "doctor@example.com", "Dr Example", "secret123", "nutritionist")
+    patient = create_user(session, "assigned@example.com", "Assigned Patient", "secret123", "patient")
+    assignment = assign_patient(session, nutritionist.id, patient.id)
+    assert session.get(PatientAssignment, (nutritionist.id, patient.id)) == assignment
+
+
+def test_exact_quantities_are_isolated_per_patient_plan(session):
+    nutritionist = session.exec(select(User).where(User.role == "nutritionist")).first()
+    original_plan = session.exec(select(DietPlan)).first()
+    second_patient = create_user(session, "second@example.com", "Second Patient", "secret123", "patient")
+    second_plan = create_patient_plan(session, second_patient, nutritionist, "Second plan")
+
+    second_protein = session.exec(select(MealGroup).where(
+        MealGroup.plan_id == second_plan.id,
+        MealGroup.meal_type == "breakfast",
+        MealGroup.name == "Protein",
+    )).first()
+    second_chicken = session.exec(select(MealOption).where(
+        MealOption.group_id == second_protein.id,
+        MealOption.name == "Turkey breast",
+    )).first()
+    update_option(session, second_chicken.id, "Chicken breast", "chicken breast", 120, "g")
+
+    original_protein = session.exec(select(MealGroup).where(
+        MealGroup.plan_id == original_plan.id,
+        MealGroup.meal_type == "breakfast",
+        MealGroup.name == "Protein",
+    )).first()
+    original_turkey = session.exec(select(MealOption).where(
+        MealOption.group_id == original_protein.id,
+        MealOption.name == "Turkey breast",
+    )).first()
+    assert second_chicken.quantity == 120
+    assert original_turkey.quantity == 90

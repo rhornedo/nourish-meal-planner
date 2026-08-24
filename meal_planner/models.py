@@ -1,0 +1,75 @@
+from datetime import UTC, date, datetime
+from typing import Optional
+
+from sqlmodel import Field, Relationship, SQLModel
+
+
+class DietPlan(SQLModel, table=True):
+    id: Optional[int] = Field(default=None, primary_key=True)
+    name: str
+    patient_name: str = "Patient"
+    patient_id: Optional[int] = Field(default=None, foreign_key="user.id", index=True)
+    nutritionist_id: Optional[int] = Field(default=None, foreign_key="user.id", index=True)
+    active: bool = True
+    groups: list["MealGroup"] = Relationship(back_populates="plan", cascade_delete=True)
+
+
+class MealGroup(SQLModel, table=True):
+    id: Optional[int] = Field(default=None, primary_key=True)
+    plan_id: int = Field(foreign_key="dietplan.id", index=True)
+    meal_type: str = Field(index=True)
+    name: str
+    required: bool = True
+    sort_order: int = 0
+    plan: Optional[DietPlan] = Relationship(back_populates="groups")
+    options: list["MealOption"] = Relationship(back_populates="group", cascade_delete=True)
+
+
+class MealOption(SQLModel, table=True):
+    id: Optional[int] = Field(default=None, primary_key=True)
+    group_id: int = Field(foreign_key="mealgroup.id", index=True)
+    name: str
+    ingredient: str
+    quantity: float
+    unit: str
+    group: Optional[MealGroup] = Relationship(back_populates="options")
+
+
+class PlannedMeal(SQLModel, table=True):
+    id: Optional[int] = Field(default=None, primary_key=True)
+    plan_id: int = Field(foreign_key="dietplan.id", index=True)
+    planned_date: date = Field(index=True)
+    meal_type: str = Field(index=True)
+    created_at: datetime = Field(default_factory=lambda: datetime.now(UTC))
+    items: list["PlannedMealItem"] = Relationship(
+        back_populates="planned_meal", cascade_delete=True
+    )
+
+
+class PlannedMealItem(SQLModel, table=True):
+    id: Optional[int] = Field(default=None, primary_key=True)
+    planned_meal_id: int = Field(foreign_key="plannedmeal.id", index=True)
+    group_id: Optional[int] = Field(default=None, foreign_key="mealgroup.id")
+    option_id: Optional[int] = Field(default=None, foreign_key="mealoption.id")
+    group_name: str
+    option_name: str
+    ingredient: str
+    quantity: float
+    unit: str
+    planned_meal: Optional[PlannedMeal] = Relationship(back_populates="items")
+
+
+class User(SQLModel, table=True):
+    id: Optional[int] = Field(default=None, primary_key=True)
+    email: str = Field(index=True, unique=True)
+    full_name: str
+    password_hash: str
+    role: str = Field(index=True)  # patient, nutritionist, or admin
+    active: bool = True
+    created_at: datetime = Field(default_factory=lambda: datetime.now(UTC))
+
+
+class PatientAssignment(SQLModel, table=True):
+    nutritionist_id: int = Field(foreign_key="user.id", primary_key=True)
+    patient_id: int = Field(foreign_key="user.id", primary_key=True)
+    created_at: datetime = Field(default_factory=lambda: datetime.now(UTC))
