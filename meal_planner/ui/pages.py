@@ -224,14 +224,14 @@ def pdf_action_buttons(
 def auth_card(title: str, subtitle: str):
     apply_theme()
     with ui.column().classes("min-h-screen w-full items-center justify-center p-4"):
-        with ui.card().classes("app-card w-[min(460px,96vw)] p-7"):
+        with ui.card().classes("app-card auth-card w-[min(460px,96vw)] p-7"):
             with ui.row().classes("items-center gap-3 mb-4"):
                 with ui.element("div").classes("h-11 w-11 rounded-xl bg-indigo-600 text-white flex items-center justify-center"):
                     ui.icon("restaurant", size="25px")
                 with ui.column().classes("gap-0"):
                     ui.label("Nourish Plan").classes("text-xl font-black")
                     ui.label("Meal rules, made practical").classes("text-xs subtle")
-            ui.label(title).classes("text-3xl font-black")
+            ui.label(title).classes("auth-title text-3xl font-black")
             ui.label(subtitle).classes("subtle mb-3")
             return ui.column().classes("w-full gap-2")
 
@@ -289,9 +289,9 @@ def profile_page() -> None:
     if not user:
         return
     apply_theme()
-    shell(user.role, "Your profile", "Update your name, sign-in email, or temporary password.", user)
-    with ui.column().classes("page-shell pb-14"):
-        with ui.card().classes("app-card w-full max-w-2xl p-6"):
+    shell("profile", "Your profile", "Update your name, sign-in email, or temporary password.", user)
+    with ui.column().classes("page-shell app-content pb-14"):
+        with ui.card().classes("app-card mobile-card w-full max-w-2xl p-6"):
             ui.badge(user.role.title()).props("outline color=primary")
             name = ui.input("Full name", value=user.full_name).props("outlined").classes("w-full mt-3")
             email = ui.input("Email", value=user.email).props("type=email outlined").classes("w-full")
@@ -343,7 +343,7 @@ def today_page() -> None:
         with ui.card().classes("app-card page-shell p-6"):
             empty_state("hourglass_top", "Your plan is not ready yet", "Your nutritionist can create your personal plan and guidance.")
         return
-    state = {"day": date.today()}
+    state = {"day": date.today(), "snapshot": False}
 
     def generate_for(meal_type: str) -> None:
         try:
@@ -412,38 +412,42 @@ def today_page() -> None:
         }
         meal_count = len(meals)
         completed_count = len(completed)
-        with ui.column().classes("page-shell gap-5 pb-14"):
-            with ui.card().classes("app-card w-full p-5 bg-gradient-to-br from-indigo-50 to-white"):
-                with ui.row().classes("w-full items-center justify-between gap-4 flex-wrap"):
-                    with ui.row().classes("items-center gap-3"):
+        with ui.column().classes("page-shell app-content gap-5 pb-14"):
+            with ui.card().classes("app-card mobile-card day-controls w-full p-5 bg-gradient-to-br from-indigo-50 to-white"):
+                with ui.row().classes("mobile-stack w-full items-center justify-between gap-4 flex-wrap"):
+                    with ui.row().classes("day-controls-inner items-center gap-3"):
                         ui.button(icon="chevron_left", on_click=lambda: change_day(-1)).props("flat round")
-                        with ui.column().classes("gap-0 min-w-48 text-center"):
+                        with ui.column().classes("day-date gap-0 min-w-48 text-center"):
                             ui.label("TODAY" if day == date.today() else day.strftime("%A").upper()).classes("eyebrow")
                             ui.label(day.strftime("%B %d, %Y")).classes("text-2xl font-black")
                         ui.button(icon="chevron_right", on_click=lambda: change_day(1)).props("flat round")
-                    with ui.row().classes("gap-2"):
+                    with ui.row().classes("day-actions responsive-actions gap-2"):
                         if day != date.today():
                             ui.button("Back to today", on_click=lambda: (state.update(day=date.today()), today_dashboard.refresh())).props("flat no-caps")
+                        ui.button(
+                            "Screenshot view", icon="photo_camera",
+                            on_click=lambda: (state.update(snapshot=True), today_dashboard.refresh()),
+                        ).props("outline no-caps")
                         ui.button("Fill missing meals", icon="auto_awesome", on_click=generate_missing).props("unelevated no-caps")
-            with ui.grid(columns=3).classes("w-full gap-4 max-sm:grid-cols-1"):
+            with ui.grid(columns=3).classes("summary-grid w-full gap-4"):
                 for icon, value, label, tint in (
                     ("restaurant_menu", f"{meal_count}/3", "meals ready", "text-indigo-600 bg-indigo-50"),
                     ("format_list_bulleted", str(sum(len(meal.items) for meal in meals)), "exact food portions", "text-teal-700 bg-teal-50"),
                     ("task_alt", f"{completed_count}/{len(guidance)}", "wellness check-ins", "text-amber-700 bg-amber-50"),
                 ):
                     with ui.row().classes("metric p-4 items-center gap-4"):
-                        with ui.element("div").classes(f"h-11 w-11 rounded-xl flex items-center justify-center {tint}"):
+                        with ui.element("div").classes(f"metric-icon h-11 w-11 rounded-xl flex items-center justify-center {tint}"):
                             ui.icon(icon, size="24px")
                         with ui.column().classes("gap-0"):
-                            ui.label(value).classes("text-2xl font-black")
-                            ui.label(label).classes("text-sm subtle")
+                            ui.label(value).classes("metric-value text-2xl font-black")
+                            ui.label(label).classes("metric-label text-sm subtle")
 
-            with ui.grid(columns=3).classes("w-full gap-4 max-lg:grid-cols-1"):
-                meal_visuals = {
-                    "breakfast": ("wb_sunny", "from-amber-50", "text-amber-700"),
-                    "lunch": ("light_mode", "from-teal-50", "text-teal-700"),
-                    "dinner": ("nights_stay", "from-indigo-50", "text-indigo-700"),
-                }
+            meal_visuals = {
+                "breakfast": ("wb_sunny", "from-amber-50", "text-amber-700"),
+                "lunch": ("light_mode", "from-teal-50", "text-teal-700"),
+                "dinner": ("nights_stay", "from-indigo-50", "text-indigo-700"),
+            }
+            with ui.grid(columns=3).classes("desktop-meal-grid w-full gap-4 max-lg:grid-cols-1"):
                 for meal_type in MEAL_TYPES:
                     meal = next((saved for saved in meals if saved.meal_type == meal_type), None)
                     icon, gradient, accent = meal_visuals[meal_type]
@@ -487,13 +491,54 @@ def today_page() -> None:
                                 on_click=lambda mt=meal_type: open_in_week(mt),
                             ).props("flat no-caps")
 
+            with ui.card().classes("nourish-mobile-only mobile-day-card app-card w-full"):
+                for meal_type in MEAL_TYPES:
+                    meal = next((saved for saved in meals if saved.meal_type == meal_type), None)
+                    icon, _gradient, accent = meal_visuals[meal_type]
+                    with ui.element("section").classes("mobile-meal-section"):
+                        with ui.row().classes("w-full items-center justify-between gap-2"):
+                            with ui.row().classes("items-center gap-2"):
+                                ui.icon(icon, size="20px").classes(accent)
+                                ui.label(meal_type.title()).classes("mobile-meal-title font-black")
+                            ui.badge("On plan" if meal else "Open").props(
+                                "color=positive" if meal else "outline color=grey-7"
+                            )
+                        ui.label(formula_by_meal[meal_type]).classes(
+                            "mobile-formula text-indigo-700 font-semibold mt-1"
+                        )
+                        if not meal:
+                            ui.button(
+                                f"Generate {meal_type}", icon="auto_awesome",
+                                on_click=lambda mt=meal_type: generate_for(mt),
+                            ).props("unelevated dense no-caps").classes("w-full mt-2")
+                            continue
+                        with ui.element("div").classes("mobile-food-grid mt-2"):
+                            for group_name, items in grouped_meal_items(meal):
+                                for item_index, item in enumerate(items):
+                                    ui.label(group_name.upper() if item_index == 0 else "").classes(
+                                        "text-[9px] tracking-wider text-indigo-600 font-black"
+                                    )
+                                    prefix = display_portion(item.portion)
+                                    item_name = item.option_name if prefix == "Full" else f"{prefix} {item.option_name}"
+                                    ui.label(item_name).classes("text-sm font-bold break-anywhere")
+                                    ui.badge(f"{item.quantity:g} {item.unit}").props("outline color=primary")
+                        with ui.row().classes("mobile-meal-actions"):
+                            ui.button(
+                                "Another", icon="refresh",
+                                on_click=lambda mt=meal_type: generate_for(mt),
+                            ).props("outline dense no-caps")
+                            ui.button(
+                                "Fine tune", icon="tune",
+                                on_click=lambda mt=meal_type: open_in_week(mt),
+                            ).props("flat dense no-caps")
+
             with ui.grid(columns=2).classes("w-full gap-4 max-md:grid-cols-1"):
                 for category, title, icon, color in (
                     ("exercise", "Exercises", "fitness_center", "text-teal-700"),
                     ("advice", "Advice and reminders", "tips_and_updates", "text-amber-700"),
                 ):
                     items = [item for item in guidance if item.category == category]
-                    with ui.card().classes("app-card w-full p-5"):
+                    with ui.card().classes("app-card mobile-card w-full p-5"):
                         with ui.row().classes("items-center gap-2"):
                             ui.icon(icon, size="24px").classes(color)
                             ui.label(title).classes("text-xl font-black")
@@ -513,14 +558,55 @@ def today_page() -> None:
                                         ui.label(item.details).classes("text-sm subtle")
                         ui.button("Open wellness", icon="arrow_forward", on_click=lambda: ui.navigate.to("/wellness")).props("flat no-caps").classes("self-start")
 
-            with ui.card().classes("app-card w-full p-5"):
-                with ui.row().classes("w-full items-center justify-between gap-4 flex-wrap"):
+            with ui.card().classes("app-card mobile-card w-full p-5"):
+                with ui.row().classes("mobile-stack w-full items-center justify-between gap-4 flex-wrap"):
                     with ui.column().classes("gap-0"):
                         ui.label("Take your plan with you").classes("text-xl font-black")
                         ui.label("The PDF includes meals, exact groups and amounts, groceries, exercises, and reminders.").classes("text-sm subtle")
-                    with ui.row().classes("gap-2"):
+                    with ui.row().classes("export-actions responsive-actions gap-2"):
                         pdf_action_buttons(plan, user, week_start(day))
                 ui.label("Share opens the device share sheet when supported, including AirDrop on compatible Apple devices.").classes("text-xs subtle")
+
+            if state["snapshot"]:
+                with ui.element("div").classes("snapshot-overlay"):
+                    with ui.card().classes("snapshot-sheet app-card"):
+                        with ui.row().classes("w-full items-center justify-between gap-3 mb-2"):
+                            with ui.column().classes("gap-0"):
+                                ui.label("DAILY MEAL SNAPSHOT").classes("eyebrow")
+                                ui.label(day.strftime("%A, %B %d, %Y")).classes("text-xl font-black")
+                                ui.label(plan.patient_name).classes("text-xs subtle")
+                            ui.button(
+                                icon="close",
+                                on_click=lambda: (state.update(snapshot=False), today_dashboard.refresh()),
+                            ).props("flat round aria-label=Close")
+                        with ui.element("div").classes("snapshot-meals"):
+                            for meal_type in MEAL_TYPES:
+                                meal = next((saved for saved in meals if saved.meal_type == meal_type), None)
+                                icon, _gradient, accent = meal_visuals[meal_type]
+                                with ui.element("section").classes("snapshot-meal"):
+                                    with ui.row().classes("w-full items-center justify-between gap-2"):
+                                        with ui.row().classes("items-center gap-2"):
+                                            ui.icon(icon, size="19px").classes(accent)
+                                            ui.label(meal_type.title()).classes("font-black")
+                                        ui.badge("On plan" if meal else "Not planned").props(
+                                            "color=positive" if meal else "outline color=grey-7"
+                                        )
+                                    ui.label(formula_by_meal[meal_type]).classes(
+                                        "text-[10px] leading-tight font-semibold text-indigo-700 mt-1"
+                                    )
+                                    if not meal:
+                                        ui.label("No meal selected for this day.").classes("text-xs subtle mt-2")
+                                        continue
+                                    with ui.element("div").classes("snapshot-food-grid mt-2"):
+                                        for group_name, items in grouped_meal_items(meal):
+                                            for item_index, item in enumerate(items):
+                                                ui.label(group_name.upper() if item_index == 0 else "").classes(
+                                                    "text-[8px] tracking-wider text-indigo-600 font-black"
+                                                )
+                                                prefix = display_portion(item.portion)
+                                                item_name = item.option_name if prefix == "Full" else f"{prefix} {item.option_name}"
+                                                ui.label(item_name).classes("text-xs font-bold break-anywhere")
+                                                ui.badge(f"{item.quantity:g} {item.unit}").props("outline color=primary")
     today_dashboard()
 
 
@@ -544,8 +630,8 @@ def patient_plan_page() -> None:
         return
 
     start = week_start()
-    with ui.column().classes("page-shell gap-6 pb-14"):
-        with ui.card().classes("app-card w-full p-6 bg-gradient-to-br from-indigo-50 via-white to-teal-50"):
+    with ui.column().classes("page-shell app-content gap-6 pb-14"):
+        with ui.card().classes("app-card mobile-card w-full p-6 bg-gradient-to-br from-indigo-50 via-white to-teal-50"):
             with ui.row().classes("w-full items-start justify-between gap-5 flex-wrap"):
                 with ui.column().classes("gap-1 max-w-3xl"):
                     ui.label(plan.name).classes("text-2xl font-black")
@@ -554,7 +640,7 @@ def patient_plan_page() -> None:
                         with ui.row().classes("items-start gap-2 mt-2 rounded-xl bg-white/80 border border-indigo-100 p-3"):
                             ui.icon("info", size="20px").classes("text-indigo-600")
                             ui.label(plan.plan_note).classes("text-sm font-semibold")
-                with ui.row().classes("gap-2"):
+                with ui.row().classes("responsive-actions gap-2"):
                     if plan.energy_kcal:
                         with ui.column().classes("metric px-4 py-3 gap-0 min-w-28 text-center"):
                             ui.label(f"{plan.energy_kcal:g}").classes("text-2xl font-black text-indigo-700")
@@ -570,7 +656,7 @@ def patient_plan_page() -> None:
             with ui.grid(columns=3).classes("w-full gap-4 max-lg:grid-cols-1"):
                 for meal_type in MEAL_TYPES:
                     meal_groups = [group for group in groups if group.meal_type == meal_type]
-                    with ui.card().classes("app-card w-full p-5"):
+                    with ui.card().classes("app-card mobile-card w-full p-5"):
                         with ui.row().classes("items-center gap-2"):
                             ui.icon(
                                 {"breakfast": "wb_sunny", "lunch": "light_mode", "dinner": "nights_stay"}[meal_type],
@@ -605,14 +691,14 @@ def patient_plan_page() -> None:
             )
             with ui.grid(columns=2).classes("w-full gap-4 max-md:grid-cols-1"):
                 for kind, title, icon, detail in documents:
-                    with ui.card().classes("app-card w-full p-5"):
+                    with ui.card().classes("app-card mobile-card w-full p-5"):
                         with ui.row().classes("items-start gap-3"):
                             with ui.element("div").classes("h-11 w-11 rounded-xl bg-indigo-50 text-indigo-700 flex items-center justify-center shrink-0"):
                                 ui.icon(icon, size="23px")
                             with ui.column().classes("gap-1 grow"):
                                 ui.label(title).classes("text-lg font-black")
                                 ui.label(detail).classes("text-sm subtle")
-                        with ui.row().classes("gap-2 mt-4 flex-wrap"):
+                        with ui.row().classes("document-actions responsive-actions gap-2 mt-4 flex-wrap"):
                             pdf_action_buttons(
                                 plan, user, start, kind=kind,
                                 download_label="Download", share_label="Share / AirDrop",
@@ -644,8 +730,8 @@ def wellness_page() -> None:
         with get_session() as session:
             guidance = guidance_for(session, plan.id)
             completed = completed_guidance_ids(session, plan.id, date.today())
-        with ui.column().classes("page-shell gap-5 pb-14"):
-            with ui.card().classes("app-card w-full p-5 bg-gradient-to-br from-teal-50 to-white"):
+        with ui.column().classes("page-shell app-content gap-5 pb-14"):
+            with ui.card().classes("app-card mobile-card w-full p-5 bg-gradient-to-br from-teal-50 to-white"):
                 ui.label(f"{len(completed)} of {len(guidance)} completed today").classes("text-2xl font-black")
                 ui.linear_progress(value=len(completed) / len(guidance) if guidance else 0).props("rounded color=positive").classes("mt-2")
             for category, title, description, icon in (
@@ -665,7 +751,7 @@ def wellness_page() -> None:
                     with ui.grid(columns=2).classes("w-full gap-4 max-md:grid-cols-1"):
                         for item in items:
                             done = item.id in completed
-                            with ui.card().classes("app-card w-full p-5"):
+                            with ui.card().classes("app-card mobile-card w-full p-5"):
                                 with ui.row().classes("w-full items-start gap-3"):
                                     ui.checkbox(
                                         value=done,
@@ -759,7 +845,7 @@ def patient_page() -> None:
             total = sum(float(control.value or 0) for control in controls.values())
             picker_total.set_text(equivalent_status(total, group.required))
 
-        with ui.dialog() as picker, ui.card().classes("w-[min(560px,95vw)] p-2"):
+        with ui.dialog() as picker, ui.card().classes("responsive-dialog w-[min(560px,95vw)] p-2"):
             with ui.card_section():
                 ui.label(f"Change {group.name.lower()}").classes("text-2xl font-black")
                 ui.label(
@@ -809,7 +895,7 @@ def patient_page() -> None:
             total = sum(float(control.value or 0) for control in controls[group_id].values())
             total_labels[group_id].set_text(equivalent_status(total, required))
 
-        with ui.dialog() as builder, ui.card().classes("w-[min(680px,96vw)] max-h-[92vh] p-2"):
+        with ui.dialog() as builder, ui.card().classes("responsive-dialog w-[min(680px,96vw)] max-h-[92vh] p-2"):
             with ui.card_section():
                 ui.label("Build your own meal").classes("text-2xl font-black")
                 ui.label("Start blank. Full is the quick default; use fractions only for mixed recipes.").classes("subtle")
@@ -906,7 +992,7 @@ def patient_page() -> None:
         ui.notify("Meal saved and groceries updated", type="positive", position="top")
         dashboard.refresh()
 
-    with ui.dialog() as generator_dialog, ui.card().classes("w-[min(650px,95vw)] p-1"):
+    with ui.dialog() as generator_dialog, ui.card().classes("responsive-dialog w-[min(650px,95vw)] p-1"):
         with ui.card_section().classes("pb-2"):
             ui.label("YOUR APPROVED OPTIONS").classes("eyebrow")
             generator_title = ui.label().classes("text-2xl font-black")
@@ -933,7 +1019,7 @@ def patient_page() -> None:
                         ui.button("Change", icon="swap_horiz", on_click=lambda gid=group_id: choose_group_option(gid)).props("flat dense no-caps")
 
         render_draft()
-        with ui.card_actions().classes("justify-between px-4 pb-4 pt-4"):
+        with ui.card_actions().classes("dialog-actions justify-between px-4 pb-4 pt-4"):
             with ui.row().classes("gap-2"):
                 ui.button("Another meal", icon="refresh", on_click=generate_draft).props("outline no-caps")
                 ui.button("Build my own", icon="tune", on_click=manual_builder).props("flat no-caps")
@@ -956,24 +1042,24 @@ def patient_page() -> None:
             meals = meals_in_week(session, plan.id, start)
             groceries = aggregate_groceries(meals)
         unique_days = len({meal.planned_date for meal in meals})
-        with ui.column().classes("page-shell gap-5 pb-14"):
-            with ui.grid(columns=3).classes("w-full gap-4 max-sm:grid-cols-1"):
+        with ui.column().classes("page-shell app-content gap-5 pb-14"):
+            with ui.grid(columns=3).classes("summary-grid w-full gap-4"):
                 for icon, value, label, tint in (
                     ("event_available", f"{len(meals)}/21", "meals planned", "text-indigo-600 bg-indigo-50"),
                     ("calendar_today", f"{unique_days}/7", "days started", "text-teal-700 bg-teal-50"),
                     ("shopping_basket", str(len(groceries)), "grocery lines", "text-amber-700 bg-amber-50"),
                 ):
                     with ui.row().classes("metric p-4 items-center gap-4"):
-                        with ui.element("div").classes(f"h-11 w-11 rounded-xl flex items-center justify-center {tint}"):
+                        with ui.element("div").classes(f"metric-icon h-11 w-11 rounded-xl flex items-center justify-center {tint}"):
                             ui.icon(icon, size="24px")
                         with ui.column().classes("gap-0"):
-                            ui.label(value).classes("text-2xl font-black")
-                            ui.label(label).classes("text-sm subtle")
-            with ui.row().classes("w-full items-center justify-between gap-3"):
+                            ui.label(value).classes("metric-value text-2xl font-black")
+                            ui.label(label).classes("metric-label text-sm subtle")
+            with ui.row().classes("week-header w-full items-center justify-between gap-3"):
                 with ui.column().classes("gap-0"):
                     ui.label(f"{start:%B %d} – {start + timedelta(days=6):%B %d}").classes("text-xl font-black")
                     ui.label("Select a slot, then generate or build from approved options.").classes("text-sm subtle")
-                with ui.row().classes("gap-1 flex-wrap justify-end"):
+                with ui.row().classes("week-actions gap-1 flex-wrap justify-end"):
                     ui.button(icon="chevron_left", on_click=lambda: change_week(-7)).props("flat round")
                     ui.button("Today", on_click=lambda: (state.update(week=week_start()), dashboard.refresh())).props("outline no-caps")
                     ui.button(icon="chevron_right", on_click=lambda: change_week(7)).props("flat round")
@@ -1000,7 +1086,7 @@ def patient_page() -> None:
                                     ui.button("Edit meal", icon="edit", on_click=lambda d=day, mt=meal_type, sm=saved: open_generator(d, mt, sm)).props("flat dense no-caps color=primary").classes("self-start -ml-2")
                                 else:
                                     ui.button("Plan meal", icon="add", on_click=lambda d=day, mt=meal_type: open_generator(d, mt)).props("flat dense no-caps color=grey-7").classes("self-start -ml-2")
-            with ui.card().classes("app-card w-full p-5"):
+            with ui.card().classes("app-card mobile-card w-full p-5"):
                 with ui.row().classes("w-full items-start justify-between"):
                     with ui.column().classes("gap-0"):
                         ui.label("Grocery totals").classes("text-xl font-black")
@@ -1151,7 +1237,7 @@ def nutritionist_page() -> None:
                         ).props("outlined dense use-input input-debounce=0 clearable").classes("w-full")
                 option_name = ui.input("Patient-facing name", value=option.name if option else "").classes("w-full mt-4")
                 ingredient = ui.input("Grocery ingredient", value=option.ingredient if option else "").classes("w-full")
-                with ui.row().classes("w-full gap-3"):
+                with ui.row().classes("option-field-row w-full gap-3"):
                     quantity = ui.number("Full-equivalent quantity", value=option.quantity if option else None, min=0, step=0.1).classes("grow")
                     unit = ui.select(UNITS, value=option.unit if option else "g", label="Unit").classes("grow")
 
@@ -1332,7 +1418,7 @@ def nutritionist_page() -> None:
                 with ui.column().classes("w-full gap-4 pb-4"):
                     for group in groups:
                         with ui.card().classes("w-full bg-slate-50 p-4 shadow-none"):
-                            with ui.row().classes("w-full items-center justify-between gap-3"):
+                            with ui.row().classes("portion-heading w-full items-center justify-between gap-3"):
                                 with ui.column().classes("gap-0"):
                                     ui.label(f"{group.meal_type.title()} · {group.name}").classes("text-lg font-black")
                                     ui.label("Full-equivalent amounts for this patient only").classes("text-xs subtle")
@@ -1350,7 +1436,7 @@ def nutritionist_page() -> None:
                                     ui.button("Apply %", on_click=scale_group).props("outline dense no-caps")
                             for option in group.options:
                                 with ui.column().classes("food-row w-full gap-1 py-3"):
-                                    with ui.row().classes("w-full items-center gap-3"):
+                                    with ui.row().classes("portion-option-row w-full items-center gap-3"):
                                         ui.label(option.name).classes("font-bold grow")
                                         quantity_controls[option.id] = ui.number(
                                             "Full quantity", value=option.quantity, min=0.01, step=0.1,
@@ -1480,13 +1566,13 @@ def nutritionist_page() -> None:
 
     @ui.refreshable
     def catalog():
-        with ui.column().classes("page-shell gap-5 pb-14"):
+        with ui.column().classes("page-shell app-content gap-5 pb-14"):
             if not patients:
                 with ui.card().classes("app-card w-full"):
                     empty_state("group_off", "No assigned patients", "An administrator must assign patients before you can create their plans.")
                 return
-            with ui.card().classes("app-card w-full p-5"):
-                with ui.row().classes("w-full items-center justify-between gap-4"):
+            with ui.card().classes("app-card mobile-card w-full p-5"):
+                with ui.row().classes("nutritionist-toolbar w-full items-center justify-between gap-4"):
                     ui.select(patient_choices, value=state["patient_id"], label="Editing patient", on_change=choose_patient).classes("w-full max-w-md")
                     ui.badge("Patient-scoped data").props("outline color=secondary")
             with get_session() as session:
@@ -1514,16 +1600,16 @@ def nutritionist_page() -> None:
                         on_click=lambda: create_patient_plan_from_source(source.value or None),
                     ).props("unelevated no-caps").classes("self-center mb-7")
                 return
-            with ui.grid(columns=3).classes("w-full gap-4 max-sm:grid-cols-1"):
+            with ui.grid(columns=3).classes("summary-grid w-full gap-4"):
                 for value, label in ((len(groups), "rule groups"), (sum(len(g.options) for g in groups), "food options"), (len({g.meal_type for g in groups}), "meal types")):
                     with ui.column().classes("metric p-4 gap-0"):
-                        ui.label(str(value)).classes("text-2xl font-black")
-                        ui.label(label).classes("text-sm subtle")
-            with ui.row().classes("w-full justify-between items-center"):
+                        ui.label(str(value)).classes("metric-value text-2xl font-black")
+                        ui.label(label).classes("metric-label text-sm subtle")
+            with ui.row().classes("catalog-heading w-full justify-between items-center gap-3"):
                 with ui.column().classes("gap-0"):
                     ui.label(f"{patient.full_name} · {plan.name}").classes("text-xl font-black")
                     ui.label("Changing 90 g to 110 g here does not affect any other patient.").classes("text-sm subtle")
-                with ui.row().classes("gap-2 flex-wrap justify-end"):
+                with ui.row().classes("nutritionist-actions gap-2 flex-wrap justify-end"):
                     ui.button(
                         "Portion worksheet", icon="calculate",
                         on_click=lambda pid=plan.id, name=patient.full_name: portion_calculator_dialog(pid, name),
@@ -1540,7 +1626,7 @@ def nutritionist_page() -> None:
                         "New rule group", icon="add",
                         on_click=lambda: open_group_dialog("breakfast"),
                     ).props("flat no-caps")
-            with ui.card().classes("app-card w-full p-4"):
+            with ui.card().classes("app-card mobile-card w-full p-4"):
                 with ui.row().classes("w-full items-center gap-3"):
                     ui.icon("auto_awesome", color="primary", size="24px")
                     with ui.column().classes("gap-0 grow"):
@@ -1561,8 +1647,8 @@ def nutritionist_page() -> None:
                         ).props("flat dense no-caps color=primary")
                     with ui.grid(columns=2).classes("w-full gap-4 max-md:grid-cols-1"):
                         for group in typed_groups:
-                            with ui.card().classes("app-card p-4"):
-                                with ui.row().classes("w-full items-start justify-between"):
+                            with ui.card().classes("app-card mobile-card p-4"):
+                                with ui.row().classes("catalog-group-header w-full items-start justify-between"):
                                     with ui.column().classes("gap-0"):
                                         ui.label(group.name).classes("text-lg font-black")
                                         ui.label(
@@ -1587,7 +1673,7 @@ def nutritionist_page() -> None:
                                 if not group.options:
                                     ui.label("No options—generation is blocked for this required group.").classes("text-sm text-negative py-4")
                                 for option in group.options:
-                                    with ui.row().classes("food-row w-full items-center justify-between py-3"):
+                                    with ui.row().classes("catalog-option-row food-row w-full items-center justify-between py-3"):
                                         with ui.column().classes("gap-0 min-w-0"):
                                             ui.label(option.name).classes("font-bold")
                                             ui.label(option.ingredient).classes("text-xs subtle")
@@ -1646,27 +1732,27 @@ def admin_page() -> None:
             patients = session.exec(select(User).where(User.role == "patient").order_by(User.full_name)).all()
             nutritionists = session.exec(select(User).where(User.role == "nutritionist").order_by(User.full_name)).all()
             assignments = session.exec(select(PatientAssignment)).all()
-        with ui.column().classes("page-shell gap-5 pb-14"):
-            with ui.grid(columns=3).classes("w-full gap-4 max-sm:grid-cols-1"):
+        with ui.column().classes("page-shell app-content gap-5 pb-14"):
+            with ui.grid(columns=3).classes("summary-grid w-full gap-4"):
                 for value, label in ((len(patients), "patients"), (len(nutritionists), "nutritionists"), (len(assignments), "assignments")):
                     with ui.column().classes("metric p-4 gap-0"):
-                        ui.label(str(value)).classes("text-2xl font-black")
-                        ui.label(label).classes("text-sm subtle")
+                        ui.label(str(value)).classes("metric-value text-2xl font-black")
+                        ui.label(label).classes("metric-label text-sm subtle")
             with ui.row().classes("w-full justify-end"):
                 ui.button("New nutritionist", icon="person_add", on_click=account_dialog.open).props("unelevated no-caps")
-            with ui.card().classes("app-card w-full p-5"):
+            with ui.card().classes("app-card mobile-card w-full p-5"):
                 ui.label("Assign a patient").classes("text-xl font-black")
                 ui.label("A patient may be connected to more than one nutritionist when needed.").classes("text-sm subtle")
-                with ui.row().classes("w-full gap-3 items-end"):
+                with ui.row().classes("admin-assignment w-full gap-3 items-end"):
                     patient_control = ui.select({p.id: p.full_name for p in patients}, label="Patient").classes("grow")
                     nutritionist_control = ui.select({n.id: n.full_name for n in nutritionists}, label="Nutritionist").classes("grow")
                     ui.button("Assign", icon="link", on_click=lambda: make_assignment(patient_control, nutritionist_control)).props("unelevated no-caps")
             with ui.grid(columns=2).classes("w-full gap-4 max-md:grid-cols-1"):
                 for nutritionist in nutritionists:
                     assigned_ids = [a.patient_id for a in assignments if a.nutritionist_id == nutritionist.id]
-                    with ui.card().classes("app-card p-5"):
+                    with ui.card().classes("app-card mobile-card p-5"):
                         ui.label(nutritionist.full_name).classes("text-lg font-black")
-                        ui.label(nutritionist.email).classes("text-sm subtle")
+                        ui.label(nutritionist.email).classes("long-email text-sm subtle")
                         ui.separator().classes("my-3")
                         if not assigned_ids:
                             ui.label("No patients assigned").classes("text-sm subtle")
