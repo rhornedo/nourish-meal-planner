@@ -30,9 +30,15 @@ def apply_theme() -> None:
           .nourish-mobile-only { display: none !important; }
           .desktop-meal-grid { display: grid !important; }
           .summary-grid { display: grid !important; grid-template-columns: repeat(3, minmax(0, 1fr)) !important; }
+          .responsive-grid-2 { display: grid !important; grid-template-columns: repeat(2, minmax(0, 1fr)) !important; }
+          .responsive-grid-3 { display: grid !important; grid-template-columns: repeat(3, minmax(0, 1fr)) !important; }
           .responsive-actions { display: flex; flex-wrap: wrap; gap: 8px; }
           .responsive-actions > .q-btn { flex: 0 0 auto; }
           .break-anywhere { overflow-wrap: anywhere; word-break: break-word; }
+          .guidance-preview { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3;
+                              overflow: hidden; }
+          .guidance-manager-preview { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 4;
+                                      overflow: hidden; }
           .snapshot-overlay { position: fixed; z-index: 6000; inset: 0; overflow: auto; padding: 24px;
                               background: #f7f8fc; }
           .snapshot-sheet { width: min(1050px, 100%); margin: 0 auto; padding: 20px; }
@@ -61,6 +67,7 @@ def apply_theme() -> None:
             .responsive-actions { width: 100% !important; }
             .responsive-actions > .q-btn { flex: 1 1 calc(50% - 4px); min-height: 42px; }
             .summary-grid { gap: 8px !important; }
+            .responsive-grid-2, .responsive-grid-3 { grid-template-columns: minmax(0, 1fr) !important; gap: 12px !important; }
             .summary-grid .metric { min-height: 86px; padding: 10px 6px !important; gap: 3px !important;
                                     flex-direction: column !important; justify-content: center; text-align: center; }
             .summary-grid .metric-icon { width: 28px !important; height: 28px !important; border-radius: 9px !important; }
@@ -99,6 +106,16 @@ def apply_theme() -> None:
             .slot { padding: 9px 10px !important; }
             .document-actions, .export-actions { width: 100%; }
             .document-actions > .q-btn, .export-actions > .q-btn { flex: 1 1 calc(50% - 4px); }
+            .formula-card .q-item { padding: 10px 8px !important; }
+            .formula-card .q-item__section--avatar { min-width: 32px !important; padding-right: 8px !important; }
+            .formula-card .q-item__label { white-space: normal; overflow-wrap: anywhere; }
+            .formula-card .q-item__label--caption { font-size: .7rem !important; line-height: 1.2 !important; }
+            .plan-option-row { align-items: center !important; }
+            .plan-option-row > .q-badge { flex-shrink: 0; }
+            .document-card-header { align-items: flex-start !important; }
+            .wellness-heading { align-items: flex-start !important; }
+            .wellness-details .q-item { min-height: 42px !important; padding: 8px 10px !important; }
+            .wellness-details .q-item__label { font-size: .78rem !important; font-weight: 700; }
             .nutritionist-toolbar, .catalog-heading, .admin-assignment, .portion-heading,
             .portion-option-row, .option-field-row { align-items: stretch !important; flex-direction: column !important; }
             .nutritionist-toolbar > *, .catalog-heading > *, .admin-assignment > *,
@@ -137,6 +154,7 @@ def apply_theme() -> None:
           }
           @media (max-width: 1100px) and (min-width: 901px) {
             .week-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+            .responsive-grid-3 { grid-template-columns: minmax(0, 1fr) !important; }
             .desktop-nav .q-btn { padding-inline: 9px !important; }
           }
         </style>
