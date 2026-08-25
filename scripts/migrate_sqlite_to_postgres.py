@@ -84,14 +84,23 @@ def migrate(source_path: Path, target_url: str) -> dict[str, int]:
                 table = SQLModel.metadata.tables[table_name]
                 if "id" not in table.c:
                     continue
-                target_connection.execute(text(
-                    f"SELECT setval(pg_get_serial_sequence('{table_name}', 'id'), "
-                    f"COALESCE(MAX(id), 1), MAX(id) IS NOT NULL) FROM {table_name}"
-                ))
+                target_connection.execute(text(_sequence_reset_sql(target.dialect, table)))
 
     source.dispose()
     target.dispose()
     return copied
+
+
+def _sequence_reset_sql(dialect, table) -> str:
+    """Return safe sequence-reset SQL, including reserved table names such as user."""
+    quoted_table = dialect.identifier_preparer.format_table(table)
+    quoted_id = dialect.identifier_preparer.quote("id")
+    relation_literal = quoted_table.replace("'", "''")
+    return (
+        f"SELECT setval(pg_get_serial_sequence('{relation_literal}', 'id'), "
+        f"COALESCE(MAX({quoted_id}), 1), MAX({quoted_id}) IS NOT NULL) "
+        f"FROM {quoted_table}"
+    )
 
 
 def main() -> None:

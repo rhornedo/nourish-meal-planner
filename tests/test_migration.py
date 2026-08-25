@@ -2,10 +2,11 @@ from pathlib import Path
 
 import pytest
 from sqlalchemy import create_engine, func, select
+from sqlalchemy.dialects import postgresql
 from sqlmodel import Session, SQLModel
 
 from meal_planner.models import DietPlan, MealGroup, MealOption, User
-from scripts.migrate_sqlite_to_postgres import migrate
+from scripts.migrate_sqlite_to_postgres import _sequence_reset_sql, migrate
 
 
 def _sqlite_url(path: Path) -> str:
@@ -55,3 +56,9 @@ def test_migrate_copies_patient_rules_and_rejects_nonempty_target(tmp_path):
 
     with pytest.raises(RuntimeError, match="Target database is not empty"):
         migrate(source_path, _sqlite_url(target_path))
+
+
+def test_postgres_sequence_reset_quotes_reserved_user_table():
+    sql = _sequence_reset_sql(postgresql.dialect(), User.__table__)
+    assert "pg_get_serial_sequence('\"user\"', 'id')" in sql
+    assert 'FROM "user"' in sql
