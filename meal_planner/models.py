@@ -96,3 +96,79 @@ class GuidanceCheckin(SQLModel, table=True):
     guidance_id: int = Field(foreign_key="patientguidance.id", primary_key=True)
     completed_on: date = Field(primary_key=True)
     completed_at: datetime = Field(default_factory=lambda: datetime.now(UTC))
+
+
+class ExerciseCatalogItem(SQLModel, table=True):
+    """Reusable clinic exercise with safe defaults that can be overridden per patient."""
+
+    id: Optional[int] = Field(default=None, primary_key=True)
+    name: str = Field(index=True)
+    muscle_group: str = Field(index=True)
+    equipment: str = ""
+    instructions: str = ""
+    default_sets: int = 3
+    default_reps: str = "10"
+    default_rest_seconds: int = 60
+    created_by_id: Optional[int] = Field(default=None, foreign_key="user.id", index=True)
+    active: bool = True
+    created_at: datetime = Field(default_factory=lambda: datetime.now(UTC))
+
+
+class PatientWorkout(SQLModel, table=True):
+    id: Optional[int] = Field(default=None, primary_key=True)
+    plan_id: int = Field(foreign_key="dietplan.id", index=True)
+    name: str
+    schedule: str = ""
+    description: str = ""
+    sort_order: int = 0
+    active: bool = True
+
+
+class PatientWorkoutExercise(SQLModel, table=True):
+    id: Optional[int] = Field(default=None, primary_key=True)
+    workout_id: int = Field(foreign_key="patientworkout.id", index=True)
+    exercise_id: Optional[int] = Field(default=None, foreign_key="exercisecatalogitem.id", index=True)
+    exercise_name: str
+    muscle_group: str
+    equipment: str = ""
+    sets: int = 3
+    reps: str = "10"
+    rest_seconds: int = 60
+    notes: str = ""
+    sort_order: int = 0
+
+
+class WorkoutTemplate(SQLModel, table=True):
+    id: Optional[int] = Field(default=None, primary_key=True)
+    name: str = Field(index=True)
+    description: str = ""
+    created_by_id: Optional[int] = Field(default=None, foreign_key="user.id", index=True)
+    is_global: bool = False
+    active: bool = True
+    created_at: datetime = Field(default_factory=lambda: datetime.now(UTC))
+
+
+class WorkoutTemplateExercise(SQLModel, table=True):
+    id: Optional[int] = Field(default=None, primary_key=True)
+    template_id: int = Field(foreign_key="workouttemplate.id", index=True)
+    exercise_id: Optional[int] = Field(default=None, foreign_key="exercisecatalogitem.id", index=True)
+    exercise_name: str
+    muscle_group: str
+    equipment: str = ""
+    sets: int = 3
+    reps: str = "10"
+    rest_seconds: int = 60
+    notes: str = ""
+    sort_order: int = 0
+
+
+class StandardReminder(SQLModel, table=True):
+    """Clinic-wide reminder shown passively to every active patient."""
+
+    id: Optional[int] = Field(default=None, primary_key=True)
+    title: str = Field(index=True)
+    details: str = ""
+    sort_order: int = 0
+    created_by_id: Optional[int] = Field(default=None, foreign_key="user.id", index=True)
+    active: bool = True
+    created_at: datetime = Field(default_factory=lambda: datetime.now(UTC))

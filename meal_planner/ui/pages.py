@@ -13,7 +13,10 @@ from ..master_catalog import (
     MASTER_BY_KEY, MASTER_CATEGORIES, MASTER_FOODS,
     foods_for_categories, suggested_categories,
 )
-from ..models import DietPlan, MealGroup, PatientAssignment, PatientGuidance, User
+from ..models import (
+    DietPlan, ExerciseCatalogItem, MealGroup, PatientAssignment, PatientGuidance,
+    PatientWorkout, PatientWorkoutExercise, StandardReminder, User, WorkoutTemplate,
+)
 from ..seed import create_patient_plan
 from ..services.auth import AuthError, assign_patient, authenticate, create_user, update_profile
 from ..services.catalog import (
@@ -37,6 +40,16 @@ from ..services.rules import (
 )
 from ..services.templates import (
     TemplateError, create_patient_plan_from_template, create_template_from_plan, templates_for,
+)
+from ..services.wellness import (
+    WellnessError, add_workout_exercise, create_workout, create_workout_from_template,
+    deactivate_exercise, deactivate_standard_reminder, deactivate_workout_template,
+    delete_workout, delete_workout_exercise, duplicate_workout, exercise_catalog,
+    format_rest, move_workout_exercise_position, move_workout_position,
+    save_exercise, save_standard_reminder, save_workout_as_template,
+    standard_reminders, structured_guidance_for_export, template_items,
+    transfer_workout_exercise, update_workout, update_workout_exercise,
+    workout_items, workout_templates_for, workouts_for_plan,
 )
 from .theme import apply_theme, confirm_dialog, empty_state, shell
 
@@ -77,6 +90,17 @@ def grouped_meal_items(meal) -> list[tuple[str, list]]:
             by_name[item.group_name] = []
             groups.append((item.group_name, by_name[item.group_name]))
         by_name[item.group_name].append(item)
+    return groups
+
+
+def items_by_muscle_group(items: list[PatientWorkoutExercise]) -> list[tuple[str, list[PatientWorkoutExercise]]]:
+    groups: list[tuple[str, list[PatientWorkoutExercise]]] = []
+    grouped: dict[str, list[PatientWorkoutExercise]] = {}
+    for item in items:
+        if item.muscle_group not in grouped:
+            grouped[item.muscle_group] = []
+            groups.append((item.muscle_group, grouped[item.muscle_group]))
+        grouped[item.muscle_group].append(item)
     return groups
 
 
@@ -146,7 +170,7 @@ def plan_pdf_download(token: str) -> Response:
             raise HTTPException(status_code=403, detail="This PDF does not belong to the patient.")
         meals = meals_in_week(session, plan.id, request.start)
         groceries = aggregate_groceries(meals)
-        guidance = guidance_for(session, plan.id)
+        guidance = structured_guidance_for_export(session, plan.id)
         groups = plan_groups(session, plan.id)
         builders = {
             "complete": lambda: build_weekly_plan_pdf(
@@ -386,11 +410,6 @@ def today_page() -> None:
         state["day"] += timedelta(days=offset)
         today_dashboard.refresh()
 
-    def toggle_guidance(guidance_id: int, completed: bool) -> None:
-        with get_session() as session:
-            set_guidance_checkin(session, guidance_id, state["day"], completed)
-        today_dashboard.refresh()
-
     def open_in_week(meal_type: str) -> None:
         app.storage.user["planner_day"] = state["day"].isoformat()
         app.storage.user["planner_meal_type"] = meal_type
@@ -401,8 +420,9 @@ def today_page() -> None:
         day = state["day"]
         with get_session() as session:
             meals = meals_on_day(session, plan.id, day)
-            guidance = guidance_for(session, plan.id)
-            completed = completed_guidance_ids(session, plan.id, day)
+            workouts = workouts_for_plan(session, plan.id)
+            workout_entries = [(workout, workout_items(session, workout.id)) for workout in workouts]
+            reminders = standard_reminders(session)
             all_groups = plan_groups(session, plan.id)
         formula_by_meal = {
             meal_type: formula_summary([
@@ -411,7 +431,6 @@ def today_page() -> None:
             for meal_type in MEAL_TYPES
         }
         meal_count = len(meals)
-        completed_count = len(completed)
         with ui.column().classes("page-shell app-content gap-5 pb-14"):
             with ui.card().classes("app-card mobile-card day-controls w-full p-5 bg-gradient-to-br from-indigo-50 to-white"):
                 with ui.row().classes("mobile-stack w-full items-center justify-between gap-4 flex-wrap"):
@@ -433,7 +452,7 @@ def today_page() -> None:
                 for icon, value, label, tint in (
                     ("restaurant_menu", f"{meal_count}/3", "meals ready", "text-indigo-600 bg-indigo-50"),
                     ("format_list_bulleted", str(sum(len(meal.items) for meal in meals)), "exact food portions", "text-teal-700 bg-teal-50"),
-                    ("task_alt", f"{completed_count}/{len(guidance)}", "wellness check-ins", "text-amber-700 bg-amber-50"),
+                    ("fitness_center", str(len(workouts)), "workout days", "text-amber-700 bg-amber-50"),
                 ):
                     with ui.row().classes("metric p-4 items-center gap-4"):
                         with ui.element("div").classes(f"metric-icon h-11 w-11 rounded-xl flex items-center justify-center {tint}"):
@@ -533,30 +552,36 @@ def today_page() -> None:
                             ).props("flat dense no-caps")
 
             with ui.grid(columns=2).classes("responsive-grid-2 w-full gap-4"):
-                for category, title, icon, color in (
-                    ("exercise", "Exercises", "fitness_center", "text-teal-700"),
-                    ("advice", "Advice and reminders", "tips_and_updates", "text-amber-700"),
-                ):
-                    items = [item for item in guidance if item.category == category]
-                    with ui.card().classes("app-card mobile-card w-full p-5"):
-                        with ui.row().classes("items-center gap-2"):
-                            ui.icon(icon, size="24px").classes(color)
-                            ui.label(title).classes("text-xl font-black")
-                        if not items:
-                            empty_state(icon, f"No {title.lower()} yet", "Your nutritionist can add these to your personal plan.")
-                        for item in items[:4]:
-                            with ui.row().classes("food-row w-full items-start gap-3 py-3"):
-                                ui.checkbox(
-                                    value=item.id in completed,
-                                    on_change=lambda event, gid=item.id: toggle_guidance(gid, event.value),
-                                ).props("color=positive")
-                                with ui.column().classes("gap-0 grow"):
-                                    ui.label(item.title).classes("font-bold")
-                                    if item.schedule:
-                                        ui.label(item.schedule).classes("text-xs font-semibold text-indigo-600")
-                                    if item.details:
-                                        ui.label(item.details).classes("guidance-preview text-sm subtle")
-                        ui.button("Open wellness", icon="arrow_forward", on_click=lambda: ui.navigate.to("/wellness")).props("flat no-caps").classes("self-start")
+                with ui.card().classes("app-card mobile-card w-full p-5"):
+                    with ui.row().classes("items-center gap-2"):
+                        ui.icon("fitness_center", size="24px").classes("text-teal-700")
+                        ui.label("Training plan").classes("text-xl font-black")
+                    if not workout_entries:
+                        empty_state("fitness_center", "No workouts assigned", "Your nutritionist can build or apply a workout template.")
+                    for workout, exercise_items in workout_entries[:4]:
+                        muscle_groups = list(dict.fromkeys(item.muscle_group for item in exercise_items))
+                        with ui.row().classes("food-row w-full items-start justify-between gap-3 py-3"):
+                            with ui.column().classes("gap-0 grow"):
+                                ui.label(workout.name).classes("font-bold")
+                                ui.label(workout.schedule or "Flexible schedule").classes("text-xs font-semibold text-indigo-600")
+                                ui.label(" · ".join(muscle_groups[:3]) or "Exercises pending").classes("text-xs subtle")
+                            ui.badge(f"{len(exercise_items)} exercises").props("outline color=secondary")
+                    ui.button("Open workouts", icon="arrow_forward", on_click=lambda: ui.navigate.to("/wellness")).props("flat no-caps").classes("self-start")
+
+                with ui.card().classes("app-card mobile-card w-full p-5"):
+                    with ui.row().classes("items-center gap-2"):
+                        ui.icon("tips_and_updates", size="24px").classes("text-amber-700")
+                        ui.label("Clinic reminders").classes("text-xl font-black")
+                    ui.label("Always visible—nothing to check off every day.").classes("text-xs subtle")
+                    if not reminders:
+                        empty_state("tips_and_updates", "No clinic reminders", "A nutritionist or administrator can add standard reminders.")
+                    for reminder in reminders[:4]:
+                        with ui.row().classes("food-row w-full items-start gap-3 py-3"):
+                            ui.icon("lightbulb", size="18px").classes("text-amber-600 mt-1")
+                            with ui.column().classes("gap-0 grow"):
+                                ui.label(reminder.title).classes("font-bold")
+                                ui.label(reminder.details).classes("guidance-preview text-sm subtle")
+                    ui.button("See all reminders", icon="arrow_forward", on_click=lambda: ui.navigate.to("/wellness")).props("flat no-caps").classes("self-start")
 
             with ui.card().classes("app-card mobile-card w-full p-5"):
                 with ui.row().classes("mobile-stack w-full items-center justify-between gap-4 flex-wrap"):
@@ -712,64 +737,106 @@ def wellness_page() -> None:
         return
     apply_theme()
     shell(
-        "wellness", "Exercises and reminders",
-        "Keep the non-meal parts of your plan visible, understandable, and easy to check off.", user,
+        "wellness", "Your training and wellness plan",
+        "See each workout by muscle group, with the exact sets, repetitions, rest, and technique notes your care team assigned.", user,
     )
     with get_session() as session:
         plan = active_plan_for(session, user.id)
     if not plan:
         return
 
-    def toggle(guidance_id: int, completed: bool) -> None:
-        with get_session() as session:
-            set_guidance_checkin(session, guidance_id, date.today(), completed)
-        wellness_content.refresh()
+    with get_session() as session:
+        workouts = workouts_for_plan(session, plan.id)
+        workout_entries = [(workout, workout_items(session, workout.id)) for workout in workouts]
+        reminders = standard_reminders(session)
+    exercise_total = sum(len(items) for _, items in workout_entries)
+    muscle_groups = {
+        item.muscle_group for _, items in workout_entries for item in items if item.muscle_group
+    }
 
-    @ui.refreshable
-    def wellness_content() -> None:
-        with get_session() as session:
-            guidance = guidance_for(session, plan.id)
-            completed = completed_guidance_ids(session, plan.id, date.today())
-        with ui.column().classes("page-shell app-content gap-5 pb-14"):
-            with ui.card().classes("app-card mobile-card w-full p-5 bg-gradient-to-br from-teal-50 to-white"):
-                ui.label(f"{len(completed)} of {len(guidance)} completed today").classes("text-2xl font-black")
-                ui.linear_progress(value=len(completed) / len(guidance) if guidance else 0).props("rounded color=positive").classes("mt-2")
-            for category, title, description, icon in (
-                ("exercise", "Exercise guidance", "Movement assigned as part of your personal plan.", "fitness_center"),
-                ("advice", "Advice and reminders", "Practical instructions worth keeping visible throughout the day.", "tips_and_updates"),
+    with ui.column().classes("page-shell app-content gap-5 pb-14"):
+        with ui.grid(columns=3).classes("summary-grid w-full gap-4"):
+            for value, label, icon in (
+                (len(workouts), "workout days", "calendar_month"),
+                (exercise_total, "prescribed exercises", "fitness_center"),
+                (len(muscle_groups), "muscle groups", "accessibility_new"),
             ):
-                items = [item for item in guidance if item.category == category]
-                with ui.column().classes("w-full gap-3"):
-                    with ui.row().classes("wellness-heading items-center gap-2"):
-                        ui.icon(icon, size="26px").classes("text-indigo-600")
-                        with ui.column().classes("gap-0"):
-                            ui.label(title).classes("text-2xl font-black")
-                            ui.label(description).classes("text-sm subtle")
+                with ui.row().classes("metric items-center gap-3 p-4"):
+                    with ui.element("div").classes("metric-icon h-10 w-10 rounded-xl bg-indigo-50 text-indigo-700 flex items-center justify-center"):
+                        ui.icon(icon, size="22px")
+                    with ui.column().classes("gap-0"):
+                        ui.label(str(value)).classes("metric-value text-2xl font-black")
+                        ui.label(label).classes("metric-label text-sm subtle")
+
+        with ui.row().classes("wellness-heading w-full flex-nowrap items-start gap-3"):
+            with ui.element("div").classes("h-11 w-11 rounded-xl bg-indigo-50 text-indigo-700 flex items-center justify-center shrink-0"):
+                ui.icon("fitness_center", size="24px")
+            with ui.column().classes("gap-0"):
+                ui.label("My workout plan").classes("text-2xl font-black")
+                ui.label("Exercises are grouped by the body area they train. Follow the prescription shown on each card.").classes("text-sm subtle")
+
+        if not workout_entries:
+            with ui.card().classes("app-card w-full"):
+                empty_state("fitness_center", "No workouts assigned yet", "Your nutritionist can build a structured routine from the exercise library.")
+
+        for index, (workout, items) in enumerate(workout_entries, start=1):
+            with ui.card().classes("workout-card app-card mobile-card w-full p-0 overflow-hidden"):
+                with ui.element("div").classes("workout-hero w-full p-5 bg-gradient-to-r from-indigo-600 to-violet-600 text-white"):
+                    with ui.row().classes("workout-header w-full items-start justify-between gap-4"):
+                        with ui.row().classes("items-start gap-3 grow"):
+                            with ui.element("div").classes("workout-number h-10 w-10 rounded-xl bg-white/15 flex items-center justify-center font-black shrink-0"):
+                                ui.label(str(index))
+                            with ui.column().classes("gap-1 grow"):
+                                ui.label(workout.name).classes("text-xl font-black break-anywhere")
+                                if workout.schedule:
+                                    with ui.row().classes("items-center gap-1 text-indigo-50"):
+                                        ui.icon("event", size="17px")
+                                        ui.label(workout.schedule).classes("text-sm font-semibold")
+                                if workout.description:
+                                    ui.label(workout.description).classes("text-sm text-indigo-50 leading-relaxed")
+                        ui.badge(f"{len(items)} exercises").props("color=white text-color=indigo-8").classes("shrink-0")
+
+                with ui.column().classes("w-full gap-5 p-5"):
                     if not items:
-                        with ui.card().classes("app-card w-full"):
-                            empty_state(icon, "Nothing assigned yet", "Your nutritionist can add items from the patient plan workspace.")
-                    with ui.grid(columns=2).classes("responsive-grid-2 w-full gap-4"):
-                        for item in items:
-                            done = item.id in completed
-                            with ui.card().classes("app-card mobile-card w-full p-5"):
-                                with ui.row().classes("w-full items-start gap-3"):
-                                    ui.checkbox(
-                                        value=done,
-                                        on_change=lambda event, gid=item.id: toggle(gid, event.value),
-                                    ).props("color=positive size=lg")
-                                    with ui.column().classes("gap-1 grow"):
-                                        ui.label(item.title).classes("text-lg font-black line-through text-slate-400" if done else "text-lg font-black")
-                                        if item.schedule:
-                                            ui.badge(item.schedule).props("outline color=primary")
-                                        if item.details:
-                                            with ui.expansion(
-                                                "View instructions" if category == "exercise" else "View details",
-                                                icon="notes",
-                                            ).classes("wellness-details w-full rounded-xl bg-slate-50 mt-1"):
-                                                ui.label(item.details).classes(
-                                                    "text-sm subtle leading-relaxed p-2 break-anywhere"
-                                                )
-    wellness_content()
+                        empty_state("hourglass_empty", "Exercises coming soon", "This workout exists, but its exercise prescription is not complete yet.")
+                    for muscle_group, grouped_items in items_by_muscle_group(items):
+                        with ui.column().classes("muscle-section w-full gap-2"):
+                            with ui.row().classes("items-center gap-2"):
+                                ui.icon("adjust", size="18px").classes("text-teal-700")
+                                ui.label(muscle_group or "Full body").classes("text-sm font-black uppercase tracking-wide text-teal-800")
+                                ui.separator().classes("grow")
+                            for item in grouped_items:
+                                with ui.element("div").classes("exercise-row w-full rounded-2xl border border-slate-200 bg-slate-50 p-4"):
+                                    with ui.row().classes("exercise-row-main w-full items-start justify-between gap-4"):
+                                        with ui.column().classes("gap-1 grow"):
+                                            ui.label(item.exercise_name).classes("text-base font-black break-anywhere")
+                                            if item.equipment:
+                                                with ui.row().classes("items-center gap-1 subtle"):
+                                                    ui.icon("construction", size="15px")
+                                                    ui.label(item.equipment).classes("text-xs")
+                                        with ui.row().classes("prescription-badges gap-1 justify-end"):
+                                            ui.badge(f"{item.sets} sets").props("color=indigo-1 text-color=indigo-9")
+                                            ui.badge(f"{item.reps} reps").props("color=teal-1 text-color=teal-9")
+                                            ui.badge(format_rest(item.rest_seconds)).props("outline color=grey-7")
+                                    if item.notes:
+                                        with ui.expansion("Technique & notes", icon="notes").classes("wellness-details w-full rounded-xl bg-white mt-3"):
+                                            ui.label(item.notes).classes("text-sm subtle leading-relaxed p-2 break-anywhere")
+
+        with ui.row().classes("wellness-heading w-full flex-nowrap items-start gap-3 mt-2"):
+            with ui.element("div").classes("h-11 w-11 rounded-xl bg-amber-50 text-amber-700 flex items-center justify-center shrink-0"):
+                ui.icon("tips_and_updates", size="24px")
+            with ui.column().classes("gap-0"):
+                ui.label("Clinic reminders").classes("text-2xl font-black")
+                ui.label("These are always here for reference—there is nothing to check off every day.").classes("text-sm subtle")
+        with ui.grid(columns=2).classes("responsive-grid-2 w-full gap-3"):
+            for reminder in reminders:
+                with ui.card().classes("reminder-card app-card mobile-card w-full p-4"):
+                    with ui.row().classes("items-start gap-3"):
+                        with ui.element("div").classes("h-9 w-9 rounded-xl bg-amber-50 text-amber-700 flex items-center justify-center shrink-0"):
+                            ui.icon("lightbulb", size="20px")
+                        with ui.column().classes("gap-1 grow"):
+                            ui.label(reminder.title).classes("font-black")
+                            ui.label(reminder.details).classes("text-sm subtle leading-relaxed break-anywhere")
 
 
 @ui.page("/")
@@ -1142,6 +1209,10 @@ def nutritionist_page() -> None:
             patients = session.exec(select(User).where(User.id.in_(patient_ids)).order_by(User.full_name)).all() if patient_ids else []
     patient_choices = {patient.id: patient.full_name for patient in patients}
     state = {"patient_id": patients[0].id if patients else None}
+
+    def open_wellness_builder(patient_id: int) -> None:
+        app.storage.user["wellness_patient_id"] = patient_id
+        ui.navigate.to("/nutritionist/wellness")
 
     def selected_patient() -> User | None:
         with get_session() as session:
@@ -1627,8 +1698,8 @@ def nutritionist_page() -> None:
                         on_click=lambda pid=plan.id, name=patient.full_name: save_as_template_dialog(pid, name),
                     ).props("outline no-caps")
                     ui.button(
-                        "Exercises & advice", icon="self_improvement",
-                        on_click=lambda pid=plan.id, name=patient.full_name: guidance_manager_dialog(pid, name),
+                        "Wellness builder", icon="fitness_center",
+                        on_click=lambda pid=patient.id: open_wellness_builder(pid),
                     ).props("outline no-caps")
                     ui.button(
                         "New rule group", icon="add",
@@ -1694,6 +1765,532 @@ def nutritionist_page() -> None:
                                     on_click=lambda gid=group.id: option_dialog(gid),
                                 ).props("flat no-caps color=primary").classes("self-start")
     catalog()
+
+
+@ui.page("/nutritionist/wellness")
+def nutritionist_wellness_page() -> None:
+    user = require_role("nutritionist", "admin")
+    if not user:
+        return
+    apply_theme()
+    shell(
+        "nutritionist", "Workout and wellness builder",
+        "Build patient routines from a shared exercise library, reuse templates, and keep clinic reminders useful for everyone.", user,
+    )
+    with get_session() as session:
+        if user.role == "admin":
+            patients = list(session.exec(select(User).where(
+                User.role == "patient", User.active == True  # noqa: E712
+            ).order_by(User.full_name)).all())
+        else:
+            assignments = list(session.exec(select(PatientAssignment).where(
+                PatientAssignment.nutritionist_id == user.id
+            )).all())
+            patient_ids = [assignment.patient_id for assignment in assignments]
+            patients = list(session.exec(select(User).where(
+                User.id.in_(patient_ids), User.active == True  # noqa: E712
+            ).order_by(User.full_name)).all()) if patient_ids else []
+    patient_choices = {patient.id: patient.full_name for patient in patients}
+    requested_id = app.storage.user.get("wellness_patient_id")
+    state = {
+        "patient_id": requested_id if requested_id in patient_choices else (patients[0].id if patients else None)
+    }
+
+    def context() -> tuple[User | None, DietPlan | None]:
+        if not state["patient_id"]:
+            return None, None
+        with get_session() as session:
+            patient = session.get(User, state["patient_id"])
+            plan = active_plan_for(session, state["patient_id"])
+            return patient, plan
+
+    def select_patient(event) -> None:
+        state["patient_id"] = event.value
+        app.storage.user["wellness_patient_id"] = event.value
+        workspace.refresh()
+
+    def run_change(action, message: str = "Changes saved") -> bool:
+        try:
+            with get_session() as session:
+                action(session)
+            ui.notify(message, type="positive", position="top")
+            workspace.refresh()
+            return True
+        except (WellnessError, TypeError, ValueError) as error:
+            notify_error(error if isinstance(error, WellnessError) else WellnessError("Check the prescription values and try again."))
+            return False
+
+    def workout_form(plan_id: int, workout: PatientWorkout | None = None) -> None:
+        with ui.dialog() as dialog, ui.card().classes("responsive-dialog w-[min(560px,96vw)] p-2"):
+            with ui.card_section():
+                ui.label("Edit workout" if workout else "New patient workout").classes("text-2xl font-black")
+                ui.label("Give the routine a clear name and tell the patient when to perform it.").classes("subtle")
+                name = ui.input("Workout name", value=workout.name if workout else "").props("outlined").classes("w-full mt-4")
+                schedule = ui.input(
+                    "Schedule", value=workout.schedule if workout else "",
+                    placeholder="e.g. Monday and Thursday",
+                ).props("outlined").classes("w-full")
+                description = ui.textarea(
+                    "Patient instructions", value=workout.description if workout else "",
+                    placeholder="Goal, warm-up, intensity, or other session-level notes.",
+                ).props("outlined autogrow").classes("w-full")
+
+            def save() -> None:
+                success = run_change(
+                    lambda session: update_workout(
+                        session, workout.id, name.value or "", schedule.value or "", description.value or ""
+                    ) if workout else create_workout(
+                        session, plan_id, name.value or "", schedule.value or "", description.value or ""
+                    ),
+                    "Workout updated" if workout else "Workout created",
+                )
+                if success:
+                    dialog.close()
+
+            with ui.card_actions().classes("justify-end"):
+                ui.button("Cancel", on_click=dialog.close).props("flat no-caps")
+                ui.button("Save workout", icon="save", on_click=save).props("unelevated no-caps")
+        dialog.open()
+
+    def exercise_form(exercise: ExerciseCatalogItem | None = None, after_save=None) -> None:
+        groups = [
+            "Chest", "Back", "Shoulders", "Biceps", "Triceps", "Quadriceps",
+            "Hamstrings", "Glutes", "Calves", "Core", "Full body", "Cardio", "Mobility",
+        ]
+        with ui.dialog() as dialog, ui.card().classes("responsive-dialog w-[min(620px,96vw)] p-2"):
+            with ui.card_section():
+                ui.label("Edit master exercise" if exercise else "Add to master exercise library").classes("text-2xl font-black")
+                ui.label("Defaults speed up prescribing. Every patient workout can still override them.").classes("subtle")
+                name = ui.input("Exercise name", value=exercise.name if exercise else "").props("outlined").classes("w-full mt-4")
+                muscle = ui.select(
+                    groups, value=exercise.muscle_group if exercise else "Full body",
+                    label="Muscle group", new_value_mode="add-unique",
+                ).props("outlined use-input").classes("w-full")
+                equipment = ui.input("Equipment", value=exercise.equipment if exercise else "").props("outlined").classes("w-full")
+                with ui.row().classes("prescription-fields w-full gap-3"):
+                    sets = ui.number("Default sets", value=exercise.default_sets if exercise else 3, min=1, step=1).props("outlined").classes("grow")
+                    reps = ui.input("Default reps", value=exercise.default_reps if exercise else "10").props("outlined").classes("grow")
+                    rest = ui.number("Rest (seconds)", value=exercise.default_rest_seconds if exercise else 60, min=0, step=15).props("outlined").classes("grow")
+                instructions = ui.textarea(
+                    "Technique instructions", value=exercise.instructions if exercise else "",
+                    placeholder="Simple cues the patient can follow safely.",
+                ).props("outlined autogrow").classes("w-full")
+
+            def save() -> None:
+                try:
+                    with get_session() as session:
+                        save_exercise(
+                            session, name.value or "", muscle.value or "", equipment.value or "",
+                            instructions.value or "", int(sets.value or 0), reps.value or "",
+                            int(rest.value or 0), user.id, exercise.id if exercise else None,
+                        )
+                    dialog.close()
+                    ui.notify("Master exercise saved", type="positive", position="top")
+                    if after_save:
+                        after_save()
+                except (WellnessError, TypeError, ValueError) as error:
+                    notify_error(error if isinstance(error, WellnessError) else WellnessError("Enter valid exercise defaults."))
+
+            with ui.card_actions().classes("justify-end"):
+                ui.button("Cancel", on_click=dialog.close).props("flat no-caps")
+                ui.button("Save exercise", icon="save", on_click=save).props("unelevated no-caps")
+        dialog.open()
+
+    def exercise_library_dialog() -> None:
+        with ui.dialog() as dialog, ui.card().classes("responsive-dialog w-[min(900px,97vw)] max-h-[94vh] p-2"):
+            with ui.card_section().classes("pb-2"):
+                with ui.row().classes("dialog-heading w-full items-start justify-between gap-3"):
+                    with ui.column().classes("gap-0"):
+                        ui.label("MASTER EXERCISE LIBRARY").classes("eyebrow")
+                        ui.label("Reusable exercises").classes("text-2xl font-black")
+                        ui.label("Organized by muscle group with sensible prescription defaults.").classes("subtle")
+                    ui.button("Add exercise", icon="add", on_click=lambda: exercise_form(after_save=library.refresh)).props("unelevated no-caps")
+
+            @ui.refreshable
+            def library() -> None:
+                with get_session() as session:
+                    exercises = exercise_catalog(session)
+                grouped: dict[str, list[ExerciseCatalogItem]] = {}
+                for exercise in exercises:
+                    grouped.setdefault(exercise.muscle_group, []).append(exercise)
+                with ui.scroll_area().classes("w-full h-[66vh] px-4"):
+                    with ui.column().classes("w-full gap-4 pb-4"):
+                        for muscle_group, group_exercises in grouped.items():
+                            with ui.column().classes("w-full gap-2"):
+                                with ui.row().classes("items-center gap-2"):
+                                    ui.label(muscle_group).classes("font-black text-teal-800")
+                                    ui.badge(str(len(group_exercises))).props("outline color=secondary")
+                                for exercise in group_exercises:
+                                    with ui.element("div").classes("library-row w-full rounded-xl border border-slate-200 p-3"):
+                                        with ui.row().classes("library-row-main w-full items-start justify-between gap-3"):
+                                            with ui.column().classes("gap-1 grow"):
+                                                ui.label(exercise.name).classes("font-black")
+                                                ui.label(exercise.equipment or "No equipment specified").classes("text-xs subtle")
+                                                with ui.row().classes("gap-1"):
+                                                    ui.badge(f"{exercise.default_sets} sets").props("color=indigo-1 text-color=indigo-9")
+                                                    ui.badge(f"{exercise.default_reps} reps").props("color=teal-1 text-color=teal-9")
+                                                    ui.badge(format_rest(exercise.default_rest_seconds)).props("outline color=grey-7")
+                                            with ui.row().classes("compact-icon-actions gap-0"):
+                                                ui.button(icon="edit", on_click=lambda saved=exercise: exercise_form(saved, library.refresh)).props("flat dense round")
+                                                ui.button(
+                                                    icon="delete_outline",
+                                                    on_click=lambda saved=exercise: confirm_dialog(
+                                                        "Remove from master library?",
+                                                        "Existing patient prescriptions keep their saved copy of this exercise.",
+                                                        lambda: (run_change(lambda session: deactivate_exercise(session, saved.id), "Exercise removed"), library.refresh()),
+                                                    ),
+                                                ).props("flat dense round color=negative")
+            library()
+            with ui.card_actions().classes("justify-end"):
+                ui.button("Done", on_click=dialog.close).props("flat no-caps")
+        dialog.open()
+
+    def reminder_form(reminder: StandardReminder | None = None, after_save=None) -> None:
+        with ui.dialog() as dialog, ui.card().classes("responsive-dialog w-[min(560px,96vw)] p-2"):
+            with ui.card_section():
+                ui.label("Edit standard reminder" if reminder else "New standard reminder").classes("text-2xl font-black")
+                ui.label("Active reminders appear passively for every patient; no daily checkbox is required.").classes("subtle")
+                title = ui.input("Short title", value=reminder.title if reminder else "").props("outlined").classes("w-full mt-4")
+                details = ui.textarea("Helpful explanation", value=reminder.details if reminder else "").props("outlined autogrow").classes("w-full")
+
+            def save() -> None:
+                try:
+                    with get_session() as session:
+                        save_standard_reminder(
+                            session, title.value or "", details.value or "", user.id,
+                            reminder.id if reminder else None,
+                        )
+                    dialog.close()
+                    ui.notify("Standard reminder saved", type="positive", position="top")
+                    workspace.refresh()
+                    if after_save:
+                        after_save()
+                except WellnessError as error:
+                    notify_error(error)
+
+            with ui.card_actions().classes("justify-end"):
+                ui.button("Cancel", on_click=dialog.close).props("flat no-caps")
+                ui.button("Save reminder", icon="save", on_click=save).props("unelevated no-caps")
+        dialog.open()
+
+    def reminders_dialog() -> None:
+        with ui.dialog() as dialog, ui.card().classes("responsive-dialog w-[min(820px,97vw)] max-h-[94vh] p-2"):
+            with ui.card_section().classes("pb-2"):
+                with ui.row().classes("dialog-heading w-full items-start justify-between gap-3"):
+                    with ui.column().classes("gap-0"):
+                        ui.label("CLINIC-WIDE WELLNESS").classes("eyebrow")
+                        ui.label("Standard reminders").classes("text-2xl font-black")
+                        ui.label("Shown to every patient as reference, never as a daily task list.").classes("subtle")
+                    ui.button("Add reminder", icon="add", on_click=lambda: reminder_form(after_save=reminder_list.refresh)).props("unelevated no-caps")
+
+            @ui.refreshable
+            def reminder_list() -> None:
+                with get_session() as session:
+                    reminders = standard_reminders(session)
+                with ui.scroll_area().classes("w-full h-[62vh] px-4"):
+                    with ui.column().classes("w-full gap-2 pb-4"):
+                        for reminder in reminders:
+                            with ui.element("div").classes("library-row w-full rounded-xl border border-slate-200 p-4"):
+                                with ui.row().classes("library-row-main w-full items-start justify-between gap-3"):
+                                    with ui.column().classes("gap-1 grow"):
+                                        ui.label(reminder.title).classes("font-black")
+                                        ui.label(reminder.details).classes("text-sm subtle break-anywhere")
+                                    with ui.row().classes("compact-icon-actions gap-0"):
+                                        ui.button(icon="edit", on_click=lambda saved=reminder: reminder_form(saved, reminder_list.refresh)).props("flat dense round")
+                                        ui.button(
+                                            icon="delete_outline",
+                                            on_click=lambda saved=reminder: confirm_dialog(
+                                                "Remove this standard reminder?", "It will disappear for every patient.",
+                                                lambda: (run_change(lambda session: deactivate_standard_reminder(session, saved.id), "Reminder removed"), reminder_list.refresh()),
+                                            ),
+                                        ).props("flat dense round color=negative")
+            reminder_list()
+            with ui.card_actions().classes("justify-end"):
+                ui.button("Done", on_click=dialog.close).props("flat no-caps")
+        dialog.open()
+
+    def prescription_form(workout_id: int, item: PatientWorkoutExercise | None = None) -> None:
+        with get_session() as session:
+            catalog_items = exercise_catalog(session)
+        catalog_choices = {
+            exercise.id: f"{exercise.muscle_group} · {exercise.name}" for exercise in catalog_items
+        }
+        default_exercise = catalog_items[0] if catalog_items else None
+        with ui.dialog() as dialog, ui.card().classes("responsive-dialog w-[min(620px,96vw)] p-2"):
+            with ui.card_section():
+                ui.label("Edit patient prescription" if item else "Add exercise from master library").classes("text-2xl font-black")
+                ui.label("These values are saved specifically for this patient.").classes("subtle")
+                selected = None
+                if not item:
+                    selected = ui.select(
+                        catalog_choices, value=default_exercise.id if default_exercise else None,
+                        label="Master exercise", with_input=True,
+                    ).props("outlined use-input input-debounce=0").classes("w-full mt-4")
+                muscle = ui.input(
+                    "Muscle group",
+                    value=item.muscle_group if item else (default_exercise.muscle_group if default_exercise else ""),
+                ).props("outlined").classes("w-full" if item else "hidden")
+                with ui.row().classes("prescription-fields w-full gap-3 mt-3"):
+                    sets = ui.number(
+                        "Sets", value=item.sets if item else (default_exercise.default_sets if default_exercise else 3),
+                        min=1, step=1,
+                    ).props("outlined").classes("grow")
+                    reps = ui.input(
+                        "Repetitions", value=item.reps if item else (default_exercise.default_reps if default_exercise else "10"),
+                    ).props("outlined").classes("grow")
+                    rest = ui.number(
+                        "Rest (seconds)", value=item.rest_seconds if item else (default_exercise.default_rest_seconds if default_exercise else 60),
+                        min=0, step=15,
+                    ).props("outlined").classes("grow")
+                notes = ui.textarea(
+                    "Technique / patient notes",
+                    value=item.notes if item else (default_exercise.instructions if default_exercise else ""),
+                ).props("outlined autogrow").classes("w-full")
+
+                if selected:
+                    def choose_exercise(event) -> None:
+                        exercise = next((candidate for candidate in catalog_items if candidate.id == event.value), None)
+                        if exercise:
+                            sets.set_value(exercise.default_sets)
+                            reps.set_value(exercise.default_reps)
+                            rest.set_value(exercise.default_rest_seconds)
+                            notes.set_value(exercise.instructions)
+                    selected.on_value_change(choose_exercise)
+
+            def save() -> None:
+                try:
+                    with get_session() as session:
+                        if item:
+                            update_workout_exercise(
+                                session, item.id, int(sets.value or 0), reps.value or "",
+                                int(rest.value or 0), notes.value or "", muscle.value or None,
+                            )
+                        else:
+                            if not selected.value:
+                                raise WellnessError("Choose an exercise from the master library.")
+                            add_workout_exercise(
+                                session, workout_id, int(selected.value), int(sets.value or 0),
+                                reps.value or "", int(rest.value or 0), notes.value or "",
+                            )
+                    dialog.close()
+                    ui.notify("Patient prescription saved", type="positive", position="top")
+                    workspace.refresh()
+                except (WellnessError, TypeError, ValueError) as error:
+                    notify_error(error if isinstance(error, WellnessError) else WellnessError("Enter valid prescription values."))
+
+            with ui.card_actions().classes("justify-between"):
+                if not item:
+                    ui.button("Add a new master exercise", icon="library_add", on_click=lambda: exercise_form()).props("flat no-caps")
+                else:
+                    ui.element("div")
+                with ui.row().classes("gap-2"):
+                    ui.button("Cancel", on_click=dialog.close).props("flat no-caps")
+                    ui.button("Save prescription", icon="save", on_click=save).props("unelevated no-caps")
+        dialog.open()
+
+    def transfer_exercise_dialog(item: PatientWorkoutExercise, workouts: list[PatientWorkout]) -> None:
+        destinations = {workout.id: workout.name for workout in workouts if workout.id != item.workout_id}
+        if not destinations:
+            ui.notify("Create another workout before copying or moving this exercise.", type="warning", position="top")
+            return
+        with ui.dialog() as dialog, ui.card().classes("responsive-dialog w-[min(520px,96vw)] p-2"):
+            with ui.card_section():
+                ui.label(f"Copy or move {item.exercise_name}").classes("text-2xl font-black")
+                ui.label("The exact sets, repetitions, rest, and notes travel with it.").classes("subtle")
+                mode = ui.select(
+                    {"copy": "Copy — keep it in both workouts", "move": "Move — remove it from this workout"},
+                    value="copy", label="Action",
+                ).props("outlined").classes("w-full mt-4")
+                destination = ui.select(destinations, value=next(iter(destinations)), label="Destination workout").props("outlined").classes("w-full")
+
+            def transfer() -> None:
+                if run_change(
+                    lambda session: transfer_workout_exercise(session, item.id, int(destination.value), mode.value),
+                    "Exercise copied" if mode.value == "copy" else "Exercise moved",
+                ):
+                    dialog.close()
+
+            with ui.card_actions().classes("justify-end"):
+                ui.button("Cancel", on_click=dialog.close).props("flat no-caps")
+                ui.button("Apply", icon="drive_file_move", on_click=transfer).props("unelevated no-caps")
+        dialog.open()
+
+    def save_template_dialog(workout: PatientWorkout) -> None:
+        with ui.dialog() as dialog, ui.card().classes("responsive-dialog w-[min(520px,96vw)] p-2"):
+            with ui.card_section():
+                ui.label("Save workout as template").classes("text-2xl font-black")
+                ui.label("Future patient workouts are independent copies of this routine.").classes("subtle")
+                name = ui.input("Template name", value=workout.name).props("outlined").classes("w-full mt-4")
+                global_template = ui.switch("Make available to every nutritionist", value=False) if user.role == "admin" else None
+
+            def save() -> None:
+                if run_change(
+                    lambda session: save_workout_as_template(
+                        session, workout.id, name.value or "", user.id,
+                        global_template.value if global_template else False,
+                    ), "Workout template saved",
+                ):
+                    dialog.close()
+
+            with ui.card_actions().classes("justify-end"):
+                ui.button("Cancel", on_click=dialog.close).props("flat no-caps")
+                ui.button("Save template", icon="library_add", on_click=save).props("unelevated no-caps")
+        dialog.open()
+
+    def templates_dialog(plan_id: int) -> None:
+        with ui.dialog() as dialog, ui.card().classes("responsive-dialog w-[min(820px,97vw)] max-h-[94vh] p-2"):
+            with ui.card_section().classes("pb-2"):
+                ui.label("WORKOUT TEMPLATES").classes("eyebrow")
+                ui.label("Start from a proven routine").classes("text-2xl font-black")
+                ui.label("Applying a template creates a patient-specific copy you can freely adjust.").classes("subtle")
+
+            @ui.refreshable
+            def template_list() -> None:
+                with get_session() as session:
+                    templates = workout_templates_for(session, user.id, user.role == "admin")
+                    entries = [(template, template_items(session, template.id)) for template in templates]
+                with ui.scroll_area().classes("w-full h-[62vh] px-4"):
+                    with ui.column().classes("w-full gap-3 pb-4"):
+                        if not entries:
+                            empty_state("library_books", "No workout templates yet", "Save any patient workout as a reusable template.")
+                        for template, items in entries:
+                            with ui.card().classes("w-full bg-slate-50 p-4 shadow-none"):
+                                with ui.row().classes("template-row w-full items-start justify-between gap-3"):
+                                    with ui.column().classes("gap-1 grow"):
+                                        ui.label(template.name).classes("font-black")
+                                        ui.label(template.description or "Reusable workout structure").classes("text-sm subtle")
+                                        ui.badge(f"{len(items)} exercises").props("outline color=primary")
+                                    with ui.row().classes("responsive-actions gap-2"):
+                                        def apply(saved=template) -> None:
+                                            if run_change(
+                                                lambda session: create_workout_from_template(session, plan_id, saved.id),
+                                                "Template applied to patient",
+                                            ):
+                                                dialog.close()
+                                        ui.button("Apply", icon="content_copy", on_click=apply).props("unelevated dense no-caps")
+                                        if user.role == "admin" or template.created_by_id == user.id:
+                                            ui.button(
+                                                icon="delete_outline",
+                                                on_click=lambda saved=template: confirm_dialog(
+                                                    "Remove workout template?", "Existing patient workouts are not affected.",
+                                                    lambda: (run_change(lambda session: deactivate_workout_template(session, saved.id), "Template removed"), template_list.refresh()),
+                                                ),
+                                            ).props("flat dense round color=negative")
+            template_list()
+            with ui.card_actions().classes("justify-end"):
+                ui.button("Close", on_click=dialog.close).props("flat no-caps")
+        dialog.open()
+
+    @ui.refreshable
+    def workspace() -> None:
+        patient, plan = context()
+        with ui.column().classes("page-shell app-content gap-5 pb-14"):
+            if not patients:
+                with ui.card().classes("app-card w-full"):
+                    empty_state("group_off", "No assigned patients", "An administrator must assign a patient before you can build a wellness plan.")
+                return
+            with ui.card().classes("app-card mobile-card w-full p-5"):
+                with ui.row().classes("nutritionist-toolbar w-full items-center justify-between gap-4"):
+                    ui.select(patient_choices, value=state["patient_id"], label="Editing patient", on_change=select_patient).props("outlined").classes("w-full max-w-md")
+                    ui.button("Back to meal plans", icon="arrow_back", on_click=lambda: ui.navigate.to("/nutritionist")).props("flat no-caps")
+            if not plan:
+                with ui.card().classes("app-card w-full"):
+                    empty_state("assignment_late", "Create the patient's meal plan first", "The structured wellness plan attaches to the same patient-specific plan.")
+                return
+
+            with get_session() as session:
+                workouts = workouts_for_plan(session, plan.id)
+                workout_entries = [(workout, workout_items(session, workout.id)) for workout in workouts]
+                templates = workout_templates_for(session, user.id, user.role == "admin")
+                catalog_count = len(exercise_catalog(session))
+                reminder_count = len(standard_reminders(session))
+            exercise_total = sum(len(items) for _, items in workout_entries)
+
+            with ui.grid(columns=3).classes("summary-grid w-full gap-4"):
+                for value, label in (
+                    (len(workouts), "patient workouts"),
+                    (exercise_total, "exercise prescriptions"),
+                    (len(templates), "reusable templates"),
+                ):
+                    with ui.column().classes("metric p-4 gap-0"):
+                        ui.label(str(value)).classes("metric-value text-2xl font-black")
+                        ui.label(label).classes("metric-label text-sm subtle")
+
+            with ui.row().classes("builder-heading w-full items-start justify-between gap-4"):
+                with ui.column().classes("gap-0 grow"):
+                    ui.label(f"{patient.full_name}'s training plan").classes("text-2xl font-black")
+                    ui.label("Reorder full workouts, duplicate them, or move individual exercises while preserving the exact prescription.").classes("text-sm subtle")
+                with ui.row().classes("builder-actions responsive-actions gap-2 justify-end"):
+                    ui.button("New workout", icon="add", on_click=lambda: workout_form(plan.id)).props("unelevated no-caps")
+                    ui.button("Use template", icon="content_copy", on_click=lambda: templates_dialog(plan.id)).props("outline no-caps")
+                    ui.button(f"Exercise library · {catalog_count}", icon="fitness_center", on_click=exercise_library_dialog).props("outline no-caps")
+                    ui.button(f"Reminders · {reminder_count}", icon="tips_and_updates", on_click=reminders_dialog).props("flat no-caps")
+
+            if not workout_entries:
+                with ui.card().classes("app-card w-full"):
+                    empty_state("fitness_center", "Build the first workout", "Create a blank routine or apply a reusable workout template.")
+
+            for workout_index, (workout, items) in enumerate(workout_entries, start=1):
+                with ui.card().classes("builder-workout-card app-card mobile-card w-full p-0 overflow-hidden"):
+                    with ui.element("div").classes("builder-workout-header w-full p-4 bg-slate-900 text-white"):
+                        with ui.row().classes("builder-workout-header-row w-full items-start justify-between gap-3"):
+                            with ui.row().classes("items-start gap-3 grow"):
+                                with ui.element("div").classes("h-9 w-9 rounded-xl bg-white/10 flex items-center justify-center font-black shrink-0"):
+                                    ui.label(str(workout_index))
+                                with ui.column().classes("gap-1 grow"):
+                                    ui.label(workout.name).classes("text-lg font-black break-anywhere")
+                                    if workout.schedule:
+                                        ui.label(workout.schedule).classes("text-xs text-slate-300")
+                                    if workout.description:
+                                        ui.label(workout.description).classes("text-sm text-slate-300")
+                            with ui.row().classes("compact-icon-actions gap-0"):
+                                ui.button(icon="arrow_upward", on_click=lambda wid=workout.id: run_change(lambda session: move_workout_position(session, wid, -1), "Workout moved")).props("flat dense round color=white").tooltip("Move workout up")
+                                ui.button(icon="arrow_downward", on_click=lambda wid=workout.id: run_change(lambda session: move_workout_position(session, wid, 1), "Workout moved")).props("flat dense round color=white").tooltip("Move workout down")
+                                ui.button(icon="edit", on_click=lambda saved=workout: workout_form(plan.id, saved)).props("flat dense round color=white")
+                                with ui.button(icon="more_vert").props("flat dense round color=white"):
+                                    with ui.menu():
+                                        ui.menu_item("Duplicate workout", lambda wid=workout.id: run_change(lambda session: duplicate_workout(session, wid), "Workout duplicated"))
+                                        ui.menu_item("Save as template", lambda saved=workout: save_template_dialog(saved))
+                                        ui.separator()
+                                        ui.menu_item("Delete workout", lambda saved=workout: confirm_dialog(
+                                            "Delete workout?", "This removes its patient prescriptions but not the master exercises.",
+                                            lambda: run_change(lambda session: delete_workout(session, saved.id), "Workout deleted"),
+                                        ))
+                    with ui.column().classes("w-full gap-4 p-4"):
+                        if not items:
+                            ui.label("No exercises yet. Add the first prescription from the master library.").classes("text-sm subtle")
+                        for muscle_group, grouped_items in items_by_muscle_group(items):
+                            with ui.column().classes("muscle-section w-full gap-2"):
+                                with ui.row().classes("items-center gap-2"):
+                                    ui.label(muscle_group or "Full body").classes("text-sm font-black uppercase tracking-wide text-teal-800")
+                                    ui.separator().classes("grow")
+                                for item in grouped_items:
+                                    with ui.element("div").classes("builder-exercise-row w-full rounded-xl border border-slate-200 bg-slate-50 p-3"):
+                                        with ui.row().classes("builder-exercise-main w-full items-start justify-between gap-3"):
+                                            with ui.column().classes("gap-1 grow"):
+                                                ui.label(item.exercise_name).classes("font-black")
+                                                if item.equipment:
+                                                    ui.label(item.equipment).classes("text-xs subtle")
+                                                with ui.row().classes("prescription-badges gap-1"):
+                                                    ui.badge(f"{item.sets} sets").props("color=indigo-1 text-color=indigo-9")
+                                                    ui.badge(f"{item.reps} reps").props("color=teal-1 text-color=teal-9")
+                                                    ui.badge(format_rest(item.rest_seconds)).props("outline color=grey-7")
+                                                if item.notes:
+                                                    ui.label(item.notes).classes("guidance-preview text-xs subtle")
+                                            with ui.row().classes("compact-icon-actions gap-0"):
+                                                ui.button(icon="arrow_upward", on_click=lambda iid=item.id: run_change(lambda session: move_workout_exercise_position(session, iid, -1), "Exercise moved")).props("flat dense round").tooltip("Move up")
+                                                ui.button(icon="arrow_downward", on_click=lambda iid=item.id: run_change(lambda session: move_workout_exercise_position(session, iid, 1), "Exercise moved")).props("flat dense round").tooltip("Move down")
+                                                ui.button(icon="edit", on_click=lambda saved=item: prescription_form(saved.workout_id, saved)).props("flat dense round")
+                                                ui.button(icon="drive_file_move", on_click=lambda saved=item, routines=workouts: transfer_exercise_dialog(saved, routines)).props("flat dense round color=primary").tooltip("Copy or move")
+                                                ui.button(
+                                                    icon="delete_outline",
+                                                    on_click=lambda saved=item: confirm_dialog(
+                                                        "Remove exercise from this workout?", "The master exercise remains available.",
+                                                        lambda: run_change(lambda session: delete_workout_exercise(session, saved.id), "Exercise removed"),
+                                                    ),
+                                                ).props("flat dense round color=negative")
+                        ui.button("Add from master exercise library", icon="playlist_add", on_click=lambda wid=workout.id: prescription_form(wid)).props("flat no-caps color=primary").classes("self-start")
+    workspace()
 
 
 @ui.page("/admin")

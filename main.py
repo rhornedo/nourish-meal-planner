@@ -6,6 +6,7 @@ from nicegui import run, ui
 from meal_planner.database import create_db_and_tables, get_session
 from meal_planner.clinic_seed import ensure_clinic_profiles
 from meal_planner.seed import seed_database
+from meal_planner.services.wellness import ensure_wellness_data
 from meal_planner.ui import pages  # noqa: F401
 
 
@@ -27,6 +28,7 @@ create_db_and_tables()
 with get_session() as session:
     seed_database(session)
     ensure_clinic_profiles(session)
+    ensure_wellness_data(session)
 
 ui.run(
     title="MealPlan",

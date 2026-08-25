@@ -39,6 +39,14 @@ def apply_theme() -> None:
                               overflow: hidden; }
           .guidance-manager-preview { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 4;
                                       overflow: hidden; }
+          .workout-card, .builder-workout-card { isolation: isolate; }
+          .exercise-row, .builder-exercise-row, .library-row { transition: border-color .15s ease, background .15s ease; }
+          .exercise-row:hover, .builder-exercise-row:hover, .library-row:hover { border-color: #c7d2fe; background: #fff; }
+          .prescription-badges { display: flex; flex-wrap: wrap; align-items: center; }
+          .prescription-badges .q-badge { white-space: normal; text-align: center; line-height: 1.15; }
+          .compact-icon-actions { display: flex; flex-wrap: nowrap; flex-shrink: 0; }
+          .builder-actions { max-width: 760px; }
+          .prescription-fields { align-items: flex-end; }
           .snapshot-overlay { position: fixed; z-index: 6000; inset: 0; overflow: auto; padding: 24px;
                               background: #f7f8fc; }
           .snapshot-sheet { width: min(1050px, 100%); margin: 0 auto; padding: 20px; }
@@ -116,6 +124,22 @@ def apply_theme() -> None:
             .wellness-heading { align-items: flex-start !important; }
             .wellness-details .q-item { min-height: 42px !important; padding: 8px 10px !important; }
             .wellness-details .q-item__label { font-size: .78rem !important; font-weight: 700; }
+            .workout-hero, .builder-workout-header { padding: 14px !important; }
+            .workout-header, .builder-workout-header-row, .exercise-row-main,
+            .builder-exercise-main, .library-row-main, .template-row, .builder-heading,
+            .dialog-heading { align-items: stretch !important; flex-direction: column !important; }
+            .workout-header > .q-badge { align-self: flex-start; }
+            .exercise-row, .builder-exercise-row { padding: 12px !important; }
+            .prescription-badges { width: 100%; justify-content: flex-start !important; }
+            .prescription-badges .q-badge { flex: 0 1 auto; }
+            .compact-icon-actions { width: 100%; justify-content: flex-end; flex-wrap: wrap; border-top: 1px solid var(--line); padding-top: 6px; }
+            .builder-workout-header .compact-icon-actions { border-top-color: rgba(255,255,255,.15); }
+            .builder-actions { width: 100%; max-width: none; }
+            .builder-actions > .q-btn { flex: 1 1 calc(50% - 4px); }
+            .prescription-fields { align-items: stretch !important; flex-direction: column !important; }
+            .prescription-fields > * { width: 100% !important; }
+            .dialog-heading > .q-btn { width: 100%; min-height: 42px; }
+            .library-row .compact-icon-actions { justify-content: flex-start; }
             .nutritionist-toolbar, .catalog-heading, .admin-assignment, .portion-heading,
             .portion-option-row, .option-field-row { align-items: stretch !important; flex-direction: column !important; }
             .nutritionist-toolbar > *, .catalog-heading > *, .admin-assignment > *,

@@ -10,7 +10,7 @@ A free, open-source meal planner for patients, nutritionists, and practice admin
 - Independent plan and exact quantities for every patient
 - Patient, nutritionist, admin, and profile pages
 - Patient-first **Today** view with large meal cards, food groups, and exact quantities
-- Separate **My week**, **My plan**, and **Wellness** views for planning, formulas, and daily follow-through
+- Separate **My week**, **My plan**, and **Wellness** views for planning, formulas, and structured training
 - Rule-based breakfast, lunch, and dinner formulas
 - Exact quantities and units on every option
 - Strict centralized validation (the UI cannot bypass the diet)
@@ -27,7 +27,11 @@ A free, open-source meal planner for patients, nutritionists, and practice admin
 - Weekly grocery aggregation, preserving units
 - A patient document library with focused PDFs for planned meals, diet formulas/options, exercise/advice, and groceries, plus a complete plan
 - Download plus the device share sheet (including AirDrop on compatible Apple devices)
-- Nutritionist-managed exercise guidance and patient advice/reminders with daily check-ins
+- Patient workout cards grouped by muscle group, with exact sets, repetitions, rest, equipment, and technique notes
+- Shared master exercise library with editable prescription defaults and patient-specific overrides
+- Reusable workout templates that create independent patient copies
+- Copy/move individual exercises, duplicate/reorder complete workouts, and reorder exercises
+- Clinic-wide standard reminders that stay visible without repetitive daily checkboxes
 - SQLite locally; `DATABASE_URL` support for Neon Postgres
 - Seed breakfast rules: panela cheese is **90 g** and avocado is an optional **30 g** extra compatible with every breakfast protein
 
@@ -107,11 +111,12 @@ meal_planner/
   services/
     auth.py                     password hashing, accounts, assignments
     exports.py                  short-lived secure PDF download links
-    guidance.py                exercises, advice, and daily check-ins
+    guidance.py                legacy guidance compatibility
     pdf_export.py               printable weekly patient plan
     rules.py                    validation and generation
     planner.py                  weekly planning and groceries
     templates.py                reusable nutritionist plan templates
+    wellness.py                 exercise library, workouts, templates, and reminders
   master_catalog.py             searchable food identities (no global portions)
   ui/
     pages.py                    patient, nutritionist, wellness, and export pages
@@ -131,11 +136,13 @@ Every food option belongs to one patient's plan. If Patient A's breakfast chicke
 
 Generated suggestions intentionally use one full option per required group. Mixed recipes are an explicit patient choice in **Build my own**, which opens blank and shows a live selected-versus-required equivalent total for every group.
 
-The patient landing page is **Today**. It shows each planned meal as a detailed card with its formula, required groups, selected foods, portions, and exact quantities. **My week** keeps the compact seven-day planning view. **My plan** presents calorie/protein targets, the formula and full approved amount for every option, plus the patient document library. **Wellness** collects assigned exercises and practical reminders, with checkboxes that reset each day.
+The patient landing page is **Today**. It shows each planned meal as a detailed card with its formula, required groups, selected foods, portions, and exact quantities. **My week** keeps the compact seven-day planning view. **My plan** presents calorie/protein targets, the formula and full approved amount for every option, plus the patient document library. **Wellness** presents each workout as a visual prescription: exercises are grouped by muscle area and show sets, repetitions, rest, equipment, and expandable technique notes. Clinic reminders remain visible for reference without asking the patient to check the same boxes every day.
 
 Patients can export the selected week from **Today** or **My week**. **My plan** adds separate files for planned meals, diet formulas/options, exercise/advice, groceries, and the complete plan. **Download PDF** saves a print-ready document; **Share / AirDrop** opens the native share sheet where the browser and device support file sharing. On a Mac/browser combination that does not expose the share sheet, the app downloads the PDF so it can be shared from Finder with **Share → AirDrop**.
 
 For an efficient nutritionist workflow, customize one patient plan and save it as a reusable template. A new patient receives a deep, independent copy of all meal groups, foods, ingredients, units, and baseline quantities. Open **Portion worksheet** to adjust the copied patient's complete plan in one screen, optionally scale a group by percentage, and see automatic ½, ⅓, ¼, and ⅕ quantity references before saving everything together.
+
+Open **Wellness builder** from a patient's plan to create and reorder workouts, prescribe from the master exercise library, adjust exact patient sets/repetitions/rest, and copy or move an exercise between routines. A complete workout can be duplicated or saved as a reusable template. Templates and master exercises provide fast defaults, while every assigned patient prescription is stored as an independent snapshot so later library edits cannot silently change an existing plan. Nutritionists and administrators can also maintain the standard reminders shown to all patients.
 
 Inside a patient's rule editor, **Add from master list** searches common foods by group but never supplies a universal serving. The nutritionist enters the exact full-equivalent amount for that patient. **Copy / move block** transfers a complete group such as Breakfast Protein into Lunch. If Lunch already has Protein, only missing foods are added and Lunch's existing patient-specific quantities stay unchanged.
 

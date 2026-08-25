@@ -1,0 +1,623 @@
+import re
+
+from sqlalchemy import or_
+from sqlmodel import Session, select
+
+from ..models import (
+    DietPlan,
+    ExerciseCatalogItem,
+    PatientGuidance,
+    PatientWorkout,
+    PatientWorkoutExercise,
+    StandardReminder,
+    WorkoutTemplate,
+    WorkoutTemplateExercise,
+)
+
+
+class WellnessError(ValueError):
+    pass
+
+
+DEFAULT_REMINDERS = [
+    ("Measure foods accurately", "Use a measuring cup and an electronic kitchen scale when the plan calls for exact amounts."),
+    ("Prepare meals ahead", "Prepare meals ahead of work or school so the prescribed food is available when you need it."),
+    ("Weigh meats after cooking", "Weigh chicken, meat, fish, and seafood after cooking and before adding sauce or broth."),
+    ("Drink at least 3 L of water", "Drink at least 3 L of plain water during the day and increase it after intense physical activity."),
+    ("Manage cravings between meals", "Use only the optional foods and drinks approved in the plan when cravings appear."),
+    ("Eat calmly without screens", "Eat slowly for at least 20 minutes without phones, television, or other screens."),
+    ("Use only foods in the plan", "Avoid foods and products outside the plan unless the nutritionist specifically approves them."),
+]
+
+
+STARTER_EXERCISES = [
+    ("Push-up", "Chest", "Bodyweight", 3, "8–15", 90),
+    ("Incline dumbbell press", "Chest", "Dumbbells + bench", 3, "8–12", 120),
+    ("Lat pulldown", "Back", "Cable machine", 4, "10–12", 120),
+    ("Seated row", "Back", "Cable or plate-loaded machine", 4, "8–12", 120),
+    ("Dumbbell lateral raise", "Shoulders", "Dumbbells", 3, "12–15", 90),
+    ("Overhead triceps extension", "Triceps", "Cable + rope", 3, "10–12", 90),
+    ("Dumbbell hammer curl", "Biceps", "Dumbbells", 3, "10–12", 90),
+    ("Goblet squat", "Quadriceps", "Dumbbell or kettlebell", 4, "8–12", 120),
+    ("Bulgarian split squat", "Quadriceps + glutes", "Dumbbells + bench", 4, "8–12 per side", 120),
+    ("Romanian deadlift", "Hamstrings + glutes", "Dumbbells or barbell", 3, "8–12", 120),
+    ("Standing calf raise", "Calves", "Bodyweight or dumbbells", 4, "12–18", 90),
+    ("Cable abdominal crunch", "Core", "Cable machine", 4, "12–15", 90),
+]
+
+
+def classify_muscle_group(name: str, workout_name: str = "") -> str:
+    text = f"{name} {workout_name}".lower()
+    matches = []
+    rules = (
+        ("Core", ("abdominal", "crunch", "twist", "core")),
+        ("Chest", ("chest", "push-up", "push up", "pectoral", "fly", "crossover", "press")),
+        ("Back", ("pulldown", "lat ", "row", "t-row")),
+        ("Shoulders", ("lateral raise", "front raise", "upright row", "katana", "shoulder")),
+        ("Triceps", ("triceps",)),
+        ("Biceps", ("curl", "biceps")),
+        ("Quadriceps", ("quad", "leg extension", "pistol squat", "step-up", "step up", "goblet squat")),
+        ("Hamstrings", ("romanian deadlift", "hamstring")),
+        ("Glutes", ("glute", "hip extension", "hip abduction", "kickback", "sumo deadlift", "bulgarian")),
+        ("Calves", ("calf",)),
+    )
+    for label, keywords in rules:
+        if any(keyword in text for keyword in keywords):
+            matches.append(label)
+    if not matches:
+        if "lower" in text or "leg" in text:
+            return "Lower body"
+        if "pull" in text:
+            return "Back + biceps"
+        if "push" in text:
+            return "Chest + shoulders"
+        return "Full body"
+    return " + ".join(matches[:2])
+
+
+def infer_equipment(name: str) -> str:
+    text = name.lower()
+    if "cable" in text or "pulley" in text:
+        return "Cable machine"
+    if "dumbbell" in text:
+        return "Dumbbells"
+    if "barbell" in text:
+        return "Barbell"
+    if "plate-loaded" in text or "machine" in text or "leg extension" in text:
+        return "Machine"
+    if "rope" in text:
+        return "Cable + rope"
+    if "push-up" in text or "pistol squat" in text:
+        return "Bodyweight"
+    return ""
+
+
+def parse_prescription(text: str) -> tuple[int, str, int]:
+    schemes = re.findall(r"(\d+)\s*[x×]\s*(\d+)(?:\s*(per side|heavy|lighter))?", text, re.I)
+    if schemes:
+        sets = sum(int(scheme[0]) for scheme in schemes)
+        reps = " / ".join(
+            f"{scheme[1]}{f' {scheme[2]}' if scheme[2] else ''}" for scheme in schemes
+        )
+    else:
+        sets, reps = 3, "As prescribed"
+    rest_seconds = 60
+    clock = re.search(r"rest\s+(\d+):(\d+)", text, re.I)
+    minutes = re.search(r"rest\s+(\d+(?:\.\d+)?)\s*min", text, re.I)
+    seconds = re.search(r"rest\s+(\d+)\s*sec", text, re.I)
+    if clock:
+        rest_seconds = int(clock.group(1)) * 60 + int(clock.group(2))
+    elif minutes:
+        rest_seconds = round(float(minutes.group(1)) * 60)
+    elif seconds:
+        rest_seconds = int(seconds.group(1))
+    return max(1, sets), reps, max(0, rest_seconds)
+
+
+def _exercise_name_and_prescription(line: str) -> tuple[str, str]:
+    cleaned = line.strip().rstrip(".")
+    match = re.match(r"^(.*?):\s*(?=\d+\s*[x×])(.+)$", cleaned, re.I)
+    if match:
+        return match.group(1).strip(), match.group(2).strip()
+    if ":" in cleaned:
+        name, prescription = cleaned.split(":", 1)
+        return name.strip(), prescription.strip()
+    return cleaned, ""
+
+
+def exercise_catalog(
+    session: Session, muscle_group: str | None = None, include_inactive: bool = False
+) -> list[ExerciseCatalogItem]:
+    statement = select(ExerciseCatalogItem)
+    if not include_inactive:
+        statement = statement.where(ExerciseCatalogItem.active == True)  # noqa: E712
+    if muscle_group:
+        statement = statement.where(ExerciseCatalogItem.muscle_group == muscle_group)
+    return list(session.exec(statement.order_by(
+        ExerciseCatalogItem.muscle_group, ExerciseCatalogItem.name
+    )).all())
+
+
+def save_exercise(
+    session: Session,
+    name: str,
+    muscle_group: str,
+    equipment: str = "",
+    instructions: str = "",
+    default_sets: int = 3,
+    default_reps: str = "10",
+    default_rest_seconds: int = 60,
+    created_by_id: int | None = None,
+    exercise_id: int | None = None,
+) -> ExerciseCatalogItem:
+    name = name.strip()
+    muscle_group = muscle_group.strip()
+    default_reps = default_reps.strip()
+    if not name or not muscle_group:
+        raise WellnessError("Exercise name and muscle group are required.")
+    if int(default_sets or 0) < 1 or not default_reps or int(default_rest_seconds or 0) < 0:
+        raise WellnessError("Enter positive sets, repetitions, and a non-negative rest time.")
+    if exercise_id:
+        exercise = session.get(ExerciseCatalogItem, exercise_id)
+        if not exercise:
+            raise WellnessError("Exercise not found.")
+    else:
+        duplicate = next(
+            (item for item in exercise_catalog(session, include_inactive=True)
+             if item.name.casefold() == name.casefold()),
+            None,
+        )
+        exercise = duplicate or ExerciseCatalogItem(name=name, muscle_group=muscle_group)
+    exercise.name = name
+    exercise.muscle_group = muscle_group
+    exercise.equipment = equipment.strip()
+    exercise.instructions = instructions.strip()
+    exercise.default_sets = int(default_sets)
+    exercise.default_reps = default_reps
+    exercise.default_rest_seconds = int(default_rest_seconds)
+    exercise.created_by_id = exercise.created_by_id or created_by_id
+    exercise.active = True
+    session.add(exercise)
+    session.commit()
+    session.refresh(exercise)
+    return exercise
+
+
+def deactivate_exercise(session: Session, exercise_id: int) -> None:
+    exercise = session.get(ExerciseCatalogItem, exercise_id)
+    if not exercise:
+        raise WellnessError("Exercise not found.")
+    exercise.active = False
+    session.add(exercise)
+    session.commit()
+
+
+def workouts_for_plan(session: Session, plan_id: int) -> list[PatientWorkout]:
+    return list(session.exec(select(PatientWorkout).where(
+        PatientWorkout.plan_id == plan_id,
+        PatientWorkout.active == True,  # noqa: E712
+    ).order_by(PatientWorkout.sort_order, PatientWorkout.id)).all())
+
+
+def workout_items(session: Session, workout_id: int) -> list[PatientWorkoutExercise]:
+    return list(session.exec(select(PatientWorkoutExercise).where(
+        PatientWorkoutExercise.workout_id == workout_id
+    ).order_by(PatientWorkoutExercise.sort_order, PatientWorkoutExercise.id)).all())
+
+
+def create_workout(
+    session: Session, plan_id: int, name: str, schedule: str = "", description: str = ""
+) -> PatientWorkout:
+    if not session.get(DietPlan, plan_id):
+        raise WellnessError("Patient plan not found.")
+    name = name.strip()
+    if not name:
+        raise WellnessError("Workout name is required.")
+    existing = workouts_for_plan(session, plan_id)
+    workout = PatientWorkout(
+        plan_id=plan_id, name=name, schedule=schedule.strip(),
+        description=description.strip(), sort_order=len(existing),
+    )
+    session.add(workout)
+    session.commit()
+    session.refresh(workout)
+    return workout
+
+
+def update_workout(
+    session: Session, workout_id: int, name: str, schedule: str = "", description: str = ""
+) -> PatientWorkout:
+    workout = session.get(PatientWorkout, workout_id)
+    if not workout or not workout.active:
+        raise WellnessError("Workout not found.")
+    if not name.strip():
+        raise WellnessError("Workout name is required.")
+    workout.name = name.strip()
+    workout.schedule = schedule.strip()
+    workout.description = description.strip()
+    session.add(workout)
+    session.commit()
+    session.refresh(workout)
+    return workout
+
+
+def delete_workout(session: Session, workout_id: int) -> None:
+    workout = session.get(PatientWorkout, workout_id)
+    if not workout:
+        raise WellnessError("Workout not found.")
+    for item in workout_items(session, workout_id):
+        session.delete(item)
+    session.delete(workout)
+    session.commit()
+
+
+def move_workout_position(session: Session, workout_id: int, direction: int) -> None:
+    workout = session.get(PatientWorkout, workout_id)
+    if not workout:
+        raise WellnessError("Workout not found.")
+    workouts = workouts_for_plan(session, workout.plan_id)
+    index = next((i for i, item in enumerate(workouts) if item.id == workout_id), -1)
+    target = index + (-1 if direction < 0 else 1)
+    if index < 0 or target < 0 or target >= len(workouts):
+        return
+    workouts[index].sort_order, workouts[target].sort_order = (
+        workouts[target].sort_order, workouts[index].sort_order
+    )
+    session.add(workouts[index])
+    session.add(workouts[target])
+    session.commit()
+
+
+def _copy_patient_item(
+    item: PatientWorkoutExercise, workout_id: int, sort_order: int
+) -> PatientWorkoutExercise:
+    return PatientWorkoutExercise(
+        workout_id=workout_id, exercise_id=item.exercise_id,
+        exercise_name=item.exercise_name, muscle_group=item.muscle_group,
+        equipment=item.equipment, sets=item.sets, reps=item.reps,
+        rest_seconds=item.rest_seconds, notes=item.notes, sort_order=sort_order,
+    )
+
+
+def duplicate_workout(session: Session, workout_id: int) -> PatientWorkout:
+    source = session.get(PatientWorkout, workout_id)
+    if not source:
+        raise WellnessError("Workout not found.")
+    duplicate = create_workout(
+        session, source.plan_id, f"{source.name} copy", source.schedule, source.description
+    )
+    for order, item in enumerate(workout_items(session, source.id)):
+        session.add(_copy_patient_item(item, duplicate.id, order))
+    session.commit()
+    return duplicate
+
+
+def add_workout_exercise(
+    session: Session,
+    workout_id: int,
+    exercise_id: int,
+    sets: int | None = None,
+    reps: str | None = None,
+    rest_seconds: int | None = None,
+    notes: str = "",
+) -> PatientWorkoutExercise:
+    workout = session.get(PatientWorkout, workout_id)
+    exercise = session.get(ExerciseCatalogItem, exercise_id)
+    if not workout or not exercise or not exercise.active:
+        raise WellnessError("Choose an active workout and exercise.")
+    items = workout_items(session, workout_id)
+    item = PatientWorkoutExercise(
+        workout_id=workout_id, exercise_id=exercise.id,
+        exercise_name=exercise.name, muscle_group=exercise.muscle_group,
+        equipment=exercise.equipment,
+        sets=int(sets if sets is not None else exercise.default_sets),
+        reps=(reps if reps is not None else exercise.default_reps).strip(),
+        rest_seconds=int(rest_seconds if rest_seconds is not None else exercise.default_rest_seconds),
+        notes=notes.strip() or exercise.instructions,
+        sort_order=len(items),
+    )
+    if item.sets < 1 or not item.reps or item.rest_seconds < 0:
+        raise WellnessError("Enter valid sets, repetitions, and rest time.")
+    session.add(item)
+    session.commit()
+    session.refresh(item)
+    return item
+
+
+def update_workout_exercise(
+    session: Session,
+    item_id: int,
+    sets: int,
+    reps: str,
+    rest_seconds: int,
+    notes: str = "",
+    muscle_group: str | None = None,
+) -> PatientWorkoutExercise:
+    item = session.get(PatientWorkoutExercise, item_id)
+    if not item:
+        raise WellnessError("Workout exercise not found.")
+    if int(sets or 0) < 1 or not reps.strip() or int(rest_seconds or 0) < 0:
+        raise WellnessError("Enter valid sets, repetitions, and rest time.")
+    item.sets = int(sets)
+    item.reps = reps.strip()
+    item.rest_seconds = int(rest_seconds)
+    item.notes = notes.strip()
+    if muscle_group is not None and muscle_group.strip():
+        item.muscle_group = muscle_group.strip()
+    session.add(item)
+    session.commit()
+    session.refresh(item)
+    return item
+
+
+def delete_workout_exercise(session: Session, item_id: int) -> None:
+    item = session.get(PatientWorkoutExercise, item_id)
+    if not item:
+        raise WellnessError("Workout exercise not found.")
+    session.delete(item)
+    session.commit()
+
+
+def move_workout_exercise_position(session: Session, item_id: int, direction: int) -> None:
+    item = session.get(PatientWorkoutExercise, item_id)
+    if not item:
+        raise WellnessError("Workout exercise not found.")
+    items = workout_items(session, item.workout_id)
+    index = next((i for i, candidate in enumerate(items) if candidate.id == item_id), -1)
+    target = index + (-1 if direction < 0 else 1)
+    if index < 0 or target < 0 or target >= len(items):
+        return
+    items[index].sort_order, items[target].sort_order = items[target].sort_order, items[index].sort_order
+    session.add(items[index])
+    session.add(items[target])
+    session.commit()
+
+
+def transfer_workout_exercise(
+    session: Session, item_id: int, destination_workout_id: int, mode: str = "copy"
+) -> PatientWorkoutExercise:
+    item = session.get(PatientWorkoutExercise, item_id)
+    source = session.get(PatientWorkout, item.workout_id) if item else None
+    destination = session.get(PatientWorkout, destination_workout_id)
+    if not item or not source or not destination or source.plan_id != destination.plan_id:
+        raise WellnessError("Exercises can only move between workouts in the same patient plan.")
+    if mode not in {"copy", "move"}:
+        raise WellnessError("Choose Copy or Move.")
+    copied = _copy_patient_item(item, destination.id, len(workout_items(session, destination.id)))
+    session.add(copied)
+    if mode == "move":
+        session.delete(item)
+    session.commit()
+    session.refresh(copied)
+    return copied
+
+
+def workout_templates_for(
+    session: Session, actor_id: int, is_admin: bool = False
+) -> list[WorkoutTemplate]:
+    statement = select(WorkoutTemplate).where(WorkoutTemplate.active == True)  # noqa: E712
+    if not is_admin:
+        statement = statement.where(or_(
+            WorkoutTemplate.is_global == True,  # noqa: E712
+            WorkoutTemplate.created_by_id == actor_id,
+        ))
+    return list(session.exec(statement.order_by(WorkoutTemplate.name)).all())
+
+
+def template_items(session: Session, template_id: int) -> list[WorkoutTemplateExercise]:
+    return list(session.exec(select(WorkoutTemplateExercise).where(
+        WorkoutTemplateExercise.template_id == template_id
+    ).order_by(WorkoutTemplateExercise.sort_order, WorkoutTemplateExercise.id)).all())
+
+
+def save_workout_as_template(
+    session: Session,
+    workout_id: int,
+    name: str,
+    actor_id: int,
+    is_global: bool = False,
+) -> WorkoutTemplate:
+    workout = session.get(PatientWorkout, workout_id)
+    if not workout or not name.strip():
+        raise WellnessError("Choose a workout and enter a template name.")
+    template = WorkoutTemplate(
+        name=name.strip(), description=workout.description,
+        created_by_id=actor_id, is_global=bool(is_global),
+    )
+    session.add(template)
+    session.flush()
+    for order, item in enumerate(workout_items(session, workout.id)):
+        session.add(WorkoutTemplateExercise(
+            template_id=template.id, exercise_id=item.exercise_id,
+            exercise_name=item.exercise_name, muscle_group=item.muscle_group,
+            equipment=item.equipment, sets=item.sets, reps=item.reps,
+            rest_seconds=item.rest_seconds, notes=item.notes, sort_order=order,
+        ))
+    session.commit()
+    session.refresh(template)
+    return template
+
+
+def create_workout_from_template(
+    session: Session, plan_id: int, template_id: int, schedule: str = ""
+) -> PatientWorkout:
+    template = session.get(WorkoutTemplate, template_id)
+    if not template or not template.active:
+        raise WellnessError("Workout template not found.")
+    workout = create_workout(session, plan_id, template.name, schedule, template.description)
+    for order, item in enumerate(template_items(session, template.id)):
+        session.add(PatientWorkoutExercise(
+            workout_id=workout.id, exercise_id=item.exercise_id,
+            exercise_name=item.exercise_name, muscle_group=item.muscle_group,
+            equipment=item.equipment, sets=item.sets, reps=item.reps,
+            rest_seconds=item.rest_seconds, notes=item.notes, sort_order=order,
+        ))
+    session.commit()
+    return workout
+
+
+def deactivate_workout_template(session: Session, template_id: int) -> None:
+    template = session.get(WorkoutTemplate, template_id)
+    if not template:
+        raise WellnessError("Workout template not found.")
+    template.active = False
+    session.add(template)
+    session.commit()
+
+
+def standard_reminders(session: Session, include_inactive: bool = False) -> list[StandardReminder]:
+    statement = select(StandardReminder)
+    if not include_inactive:
+        statement = statement.where(StandardReminder.active == True)  # noqa: E712
+    return list(session.exec(statement.order_by(StandardReminder.sort_order, StandardReminder.id)).all())
+
+
+def save_standard_reminder(
+    session: Session,
+    title: str,
+    details: str,
+    actor_id: int | None = None,
+    reminder_id: int | None = None,
+) -> StandardReminder:
+    title = title.strip()
+    details = details.strip()
+    if not title or not details:
+        raise WellnessError("Reminder title and details are required.")
+    if reminder_id:
+        reminder = session.get(StandardReminder, reminder_id)
+        if not reminder:
+            raise WellnessError("Reminder not found.")
+    else:
+        reminder = next(
+            (item for item in standard_reminders(session, include_inactive=True)
+             if item.title.casefold() == title.casefold()),
+            None,
+        ) or StandardReminder(sort_order=len(standard_reminders(session, include_inactive=True)))
+    reminder.title = title
+    reminder.details = details
+    reminder.created_by_id = reminder.created_by_id or actor_id
+    reminder.active = True
+    session.add(reminder)
+    session.commit()
+    session.refresh(reminder)
+    return reminder
+
+
+def deactivate_standard_reminder(session: Session, reminder_id: int) -> None:
+    reminder = session.get(StandardReminder, reminder_id)
+    if not reminder:
+        raise WellnessError("Reminder not found.")
+    reminder.active = False
+    session.add(reminder)
+    session.commit()
+
+
+def format_rest(seconds: int) -> str:
+    if seconds <= 0:
+        return "No timed rest"
+    minutes, remainder = divmod(seconds, 60)
+    if minutes and remainder:
+        return f"{minutes}:{remainder:02d} rest"
+    if minutes:
+        return f"{minutes} min rest"
+    return f"{remainder} sec rest"
+
+
+def structured_guidance_for_export(session: Session, plan_id: int) -> list[PatientGuidance]:
+    workouts = workouts_for_plan(session, plan_id)
+    if not workouts:
+        return list(session.exec(select(PatientGuidance).where(
+            PatientGuidance.plan_id == plan_id,
+            PatientGuidance.active == True,  # noqa: E712
+        ).order_by(PatientGuidance.sort_order, PatientGuidance.id)).all())
+    result: list[PatientGuidance] = []
+    for order, workout in enumerate(workouts):
+        lines = []
+        for item in workout_items(session, workout.id):
+            line = f"{item.exercise_name}: {item.sets} set(s) × {item.reps}; {format_rest(item.rest_seconds)}"
+            if item.notes:
+                line += f". {item.notes}"
+            lines.append(line)
+        result.append(PatientGuidance(
+            plan_id=plan_id, category="exercise", title=workout.name,
+            schedule=workout.schedule, details="\n".join(lines), sort_order=order,
+        ))
+    for offset, reminder in enumerate(standard_reminders(session), start=len(result)):
+        result.append(PatientGuidance(
+            plan_id=plan_id, category="advice", title=reminder.title,
+            details=reminder.details, schedule="", sort_order=offset,
+        ))
+    return result
+
+
+def ensure_wellness_data(session: Session) -> None:
+    """Idempotently seed shared data and convert legacy exercise paragraphs."""
+    known_exercises = {item.name.casefold(): item for item in exercise_catalog(session, include_inactive=True)}
+    for name, group, equipment, sets, reps, rest in STARTER_EXERCISES:
+        if name.casefold() not in known_exercises:
+            exercise = ExerciseCatalogItem(
+                name=name, muscle_group=group, equipment=equipment,
+                default_sets=sets, default_reps=reps, default_rest_seconds=rest,
+            )
+            session.add(exercise)
+            session.flush()
+            known_exercises[name.casefold()] = exercise
+
+    known_reminders = {item.title.casefold(): item for item in standard_reminders(session, include_inactive=True)}
+    reminder_sources = list(DEFAULT_REMINDERS)
+    for item in session.exec(select(PatientGuidance).where(
+        PatientGuidance.category == "advice"
+    ).order_by(PatientGuidance.sort_order, PatientGuidance.id)).all():
+        reminder_sources.append((item.title, item.details))
+    for title, details in reminder_sources:
+        if title.casefold() not in known_reminders:
+            reminder = StandardReminder(
+                title=title, details=details,
+                sort_order=len(known_reminders),
+            )
+            session.add(reminder)
+            session.flush()
+            known_reminders[title.casefold()] = reminder
+
+    plans = session.exec(select(DietPlan).where(
+        DietPlan.is_template == False  # noqa: E712
+    )).all()
+    for plan in plans:
+        if workouts_for_plan(session, plan.id):
+            continue
+        legacy = session.exec(select(PatientGuidance).where(
+            PatientGuidance.plan_id == plan.id,
+            PatientGuidance.category == "exercise",
+            PatientGuidance.active == True,  # noqa: E712
+        ).order_by(PatientGuidance.sort_order, PatientGuidance.id)).all()
+        for workout_order, guidance in enumerate(legacy):
+            workout = PatientWorkout(
+                plan_id=plan.id, name=guidance.title,
+                schedule=guidance.schedule, sort_order=workout_order,
+            )
+            session.add(workout)
+            session.flush()
+            lines = [line.strip() for line in guidance.details.splitlines() if line.strip()]
+            if not lines and guidance.details.strip():
+                lines = [part.strip() for part in re.split(r"(?<=\.)\s+(?=[A-Z])", guidance.details) if part.strip()]
+            for item_order, line in enumerate(lines):
+                name, prescription = _exercise_name_and_prescription(line)
+                muscle_group = classify_muscle_group(name, guidance.title)
+                sets, reps, rest = parse_prescription(prescription)
+                catalog_item = known_exercises.get(name.casefold())
+                if not catalog_item:
+                    catalog_item = ExerciseCatalogItem(
+                        name=name, muscle_group=muscle_group,
+                        equipment=infer_equipment(name), instructions=prescription,
+                        default_sets=sets, default_reps=reps, default_rest_seconds=rest,
+                    )
+                    session.add(catalog_item)
+                    session.flush()
+                    known_exercises[name.casefold()] = catalog_item
+                session.add(PatientWorkoutExercise(
+                    workout_id=workout.id, exercise_id=catalog_item.id,
+                    exercise_name=name, muscle_group=muscle_group,
+                    equipment=catalog_item.equipment, sets=sets, reps=reps,
+                    rest_seconds=rest, notes=prescription, sort_order=item_order,
+                ))
+    session.commit()

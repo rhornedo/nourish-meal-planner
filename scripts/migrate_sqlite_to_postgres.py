@@ -28,6 +28,12 @@ TABLE_ORDER = (
     "plannedmealitem",
     "patientguidance",
     "guidancecheckin",
+    "exercisecatalogitem",
+    "patientworkout",
+    "patientworkoutexercise",
+    "workouttemplate",
+    "workouttemplateexercise",
+    "standardreminder",
 )
 
 
