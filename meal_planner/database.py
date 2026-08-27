@@ -50,6 +50,41 @@ def _migrate_legacy_database() -> None:
                 connection.execute(text("ALTER TABLE plannedmealitem ADD COLUMN option_id INTEGER"))
             if "portion" not in item_columns:
                 connection.execute(text("ALTER TABLE plannedmealitem ADD COLUMN portion FLOAT NOT NULL DEFAULT 1.0"))
+            if "calories_kcal" not in item_columns:
+                connection.execute(text("ALTER TABLE plannedmealitem ADD COLUMN calories_kcal FLOAT"))
+            if "calorie_source" not in item_columns:
+                connection.execute(text("ALTER TABLE plannedmealitem ADD COLUMN calorie_source VARCHAR NOT NULL DEFAULT ''"))
+            if "calorie_source_url" not in item_columns:
+                connection.execute(text("ALTER TABLE plannedmealitem ADD COLUMN calorie_source_url VARCHAR NOT NULL DEFAULT ''"))
+            if "calorie_quality" not in item_columns:
+                connection.execute(text("ALTER TABLE plannedmealitem ADD COLUMN calorie_quality VARCHAR NOT NULL DEFAULT 'unverified'"))
+
+    additive_columns = {
+        "mealoption": (
+            ("calories_per_unit", "FLOAT"),
+            ("calorie_source", "VARCHAR NOT NULL DEFAULT ''"),
+            ("calorie_source_url", "VARCHAR NOT NULL DEFAULT ''"),
+            ("calorie_reference_food", "VARCHAR NOT NULL DEFAULT ''"),
+            ("calorie_quality", "VARCHAR NOT NULL DEFAULT 'unverified'"),
+            ("calorie_note", "VARCHAR NOT NULL DEFAULT ''"),
+        ),
+        "exercisecatalogitem": (("explanation", "VARCHAR NOT NULL DEFAULT ''"),),
+        "patientworkoutexercise": (("explanation", "VARCHAR NOT NULL DEFAULT ''"),),
+        "workouttemplateexercise": (("explanation", "VARCHAR NOT NULL DEFAULT ''"),),
+        "workouttemplate": (("template_kind", "VARCHAR NOT NULL DEFAULT 'workout'"),),
+    }
+    inspector = inspect(engine)
+    tables = set(inspector.get_table_names())
+    for table_name, definitions in additive_columns.items():
+        if table_name not in tables:
+            continue
+        current = {column["name"] for column in inspector.get_columns(table_name)}
+        with engine.begin() as connection:
+            for column_name, definition in definitions:
+                if column_name not in current:
+                    connection.execute(text(
+                        f"ALTER TABLE {table_name} ADD COLUMN {column_name} {definition}"
+                    ))
 
 
 def get_session() -> Session:

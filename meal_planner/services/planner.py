@@ -33,6 +33,9 @@ def assign_meal(
             group_id=item.group_id, option_id=item.option_id,
             option_name=item.option_name, ingredient=item.ingredient,
             quantity=item.quantity, unit=item.unit, portion=item.portion,
+            calories_kcal=item.calories_kcal, calorie_source=item.calorie_source,
+            calorie_source_url=item.calorie_source_url,
+            calorie_quality=item.calorie_quality,
         ))
     session.commit()
     session.refresh(meal)

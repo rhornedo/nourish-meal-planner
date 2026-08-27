@@ -34,6 +34,8 @@ TABLE_ORDER = (
     "workouttemplate",
     "workouttemplateexercise",
     "standardreminder",
+    "remindertemplate",
+    "patientreminder",
 )
 
 

@@ -21,6 +21,10 @@ class ValidatedItem:
     quantity: float
     unit: str
     portion: float = 1.0
+    calories_kcal: float | None = None
+    calorie_source: str = ""
+    calorie_source_url: str = ""
+    calorie_quality: str = "unverified"
 
 
 Selection = int | None | dict[int, float]
@@ -93,6 +97,13 @@ def validate_meal(groups: list[MealGroup], selections: MealSelections) -> list[V
                 group_id=group.id, group_name=group.name, option_id=option.id,
                 option_name=option.name, ingredient=option.ingredient,
                 quantity=option.quantity * portion, unit=option.unit, portion=portion,
+                calories_kcal=(
+                    option.quantity * portion * option.calories_per_unit
+                    if option.calories_per_unit is not None else None
+                ),
+                calorie_source=option.calorie_source,
+                calorie_source_url=option.calorie_source_url,
+                calorie_quality=option.calorie_quality,
             ))
     return result
 

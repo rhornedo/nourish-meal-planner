@@ -15,8 +15,10 @@ from ..master_catalog import (
 )
 from ..models import (
     DietPlan, ExerciseCatalogItem, MealGroup, PatientAssignment, PatientGuidance,
-    PatientWorkout, PatientWorkoutExercise, StandardReminder, User, WorkoutTemplate,
+    PatientReminder, PatientWorkout, PatientWorkoutExercise, ReminderTemplate,
+    StandardReminder, User, WorkoutTemplate,
 )
+from ..nutrition_catalog import calorie_reference_for, reference_status
 from ..seed import create_patient_plan
 from ..services.auth import AuthError, assign_patient, authenticate, create_user, update_profile
 from ..services.catalog import (
@@ -35,6 +37,7 @@ from ..services.pdf_export import (
 from ..services.planner import (
     aggregate_groceries, assign_meal, meals_in_week, meals_on_day, remove_meal, week_start,
 )
+from ..services.nutrition import option_calories, planned_meals_calories, summarize_calories
 from ..services.rules import (
     MealValidationError, generate_meal, groups_for, meal_signature, validate_meal,
 )
@@ -43,10 +46,15 @@ from ..services.templates import (
 )
 from ..services.wellness import (
     WellnessError, add_workout_exercise, create_workout, create_workout_from_template,
+    apply_exercise_block_template, apply_reminder_template, copy_patient_reminder,
     deactivate_exercise, deactivate_standard_reminder, deactivate_workout_template,
+    deactivate_reminder_template, delete_patient_reminder,
     delete_workout, delete_workout_exercise, duplicate_workout, exercise_catalog,
     format_rest, move_workout_exercise_position, move_workout_position,
+    patient_reminders, reminder_templates_for,
     save_exercise, save_standard_reminder, save_workout_as_template,
+    save_exercise_block_as_template,
+    save_patient_reminder, save_patient_reminder_as_template,
     standard_reminders, structured_guidance_for_export, template_items,
     transfer_workout_exercise, update_workout, update_workout_exercise,
     workout_items, workout_templates_for, workouts_for_plan,
@@ -91,6 +99,11 @@ def grouped_meal_items(meal) -> list[tuple[str, list]]:
             groups.append((item.group_name, by_name[item.group_name]))
         by_name[item.group_name].append(item)
     return groups
+
+
+def item_calorie_text(item) -> str:
+    calories = getattr(item, "calories_kcal", None)
+    return f"≈ {calories:.0f} kcal" if calories is not None else "Calories to verify"
 
 
 def items_by_muscle_group(items: list[PatientWorkoutExercise]) -> list[tuple[str, list[PatientWorkoutExercise]]]:
@@ -423,6 +436,7 @@ def today_page() -> None:
             workouts = workouts_for_plan(session, plan.id)
             workout_entries = [(workout, workout_items(session, workout.id)) for workout in workouts]
             reminders = standard_reminders(session)
+            personal_reminders = patient_reminders(session, plan.id)
             all_groups = plan_groups(session, plan.id)
         formula_by_meal = {
             meal_type: formula_summary([
@@ -431,6 +445,7 @@ def today_page() -> None:
             for meal_type in MEAL_TYPES
         }
         meal_count = len(meals)
+        day_calories = planned_meals_calories(meals)
         with ui.column().classes("page-shell app-content gap-5 pb-14"):
             with ui.card().classes("app-card mobile-card day-controls w-full p-5 bg-gradient-to-br from-indigo-50 to-white"):
                 with ui.row().classes("mobile-stack w-full items-center justify-between gap-4 flex-wrap"):
@@ -451,7 +466,7 @@ def today_page() -> None:
             with ui.grid(columns=3).classes("summary-grid w-full gap-4"):
                 for icon, value, label, tint in (
                     ("restaurant_menu", f"{meal_count}/3", "meals ready", "text-indigo-600 bg-indigo-50"),
-                    ("format_list_bulleted", str(sum(len(meal.items) for meal in meals)), "exact food portions", "text-teal-700 bg-teal-50"),
+                    ("local_fire_department", day_calories.label, "planned today", "text-rose-700 bg-rose-50"),
                     ("fitness_center", str(len(workouts)), "workout days", "text-amber-700 bg-amber-50"),
                 ):
                     with ui.row().classes("metric p-4 items-center gap-4"):
@@ -469,6 +484,7 @@ def today_page() -> None:
             with ui.grid(columns=3).classes("desktop-meal-grid w-full gap-4 max-lg:grid-cols-1"):
                 for meal_type in MEAL_TYPES:
                     meal = next((saved for saved in meals if saved.meal_type == meal_type), None)
+                    meal_calories = summarize_calories(meal.items) if meal else None
                     icon, gradient, accent = meal_visuals[meal_type]
                     with ui.card().classes(f"app-card w-full p-5 bg-gradient-to-b {gradient} to-white"):
                         with ui.row().classes("w-full items-center justify-between"):
@@ -479,7 +495,9 @@ def today_page() -> None:
                                     ui.label(meal_type.title()).classes("text-xl font-black")
                                     ui.label("Complete formula" if meal else "Not planned yet").classes("text-xs subtle")
                             if meal:
-                                ui.badge("On plan").props("color=positive")
+                                with ui.column().classes("items-end gap-1"):
+                                    ui.badge("On plan").props("color=positive")
+                                    ui.badge(meal_calories.label).props("color=deep-orange-1 text-color=deep-orange-9")
                         with ui.element("div").classes("w-full rounded-xl bg-white/80 border border-indigo-100 p-3 mt-3"):
                             ui.label("YOUR FORMULA").classes("text-[10px] tracking-wider text-indigo-600 font-black")
                             ui.label(formula_by_meal[meal_type]).classes("text-sm font-bold leading-snug")
@@ -499,7 +517,9 @@ def today_page() -> None:
                                         prefix = display_portion(item.portion)
                                         name = item.option_name if prefix == "Full" else f"{prefix} {item.option_name}"
                                         ui.label(name).classes("font-bold min-w-0")
-                                        ui.badge(f"{item.quantity:g} {item.unit}").props("outline color=primary")
+                                        with ui.column().classes("items-end gap-1 shrink-0"):
+                                            ui.badge(f"{item.quantity:g} {item.unit}").props("outline color=primary")
+                                            ui.label(item_calorie_text(item)).classes("text-[10px] text-rose-700 font-semibold")
                         with ui.row().classes("w-full gap-2 mt-3"):
                             ui.button(
                                 "Another full option", icon="refresh",
@@ -513,6 +533,7 @@ def today_page() -> None:
             with ui.card().classes("nourish-mobile-only mobile-day-card app-card w-full"):
                 for meal_type in MEAL_TYPES:
                     meal = next((saved for saved in meals if saved.meal_type == meal_type), None)
+                    meal_calories = summarize_calories(meal.items) if meal else None
                     icon, _gradient, accent = meal_visuals[meal_type]
                     with ui.element("section").classes("mobile-meal-section"):
                         with ui.row().classes("w-full items-center justify-between gap-2"):
@@ -522,6 +543,8 @@ def today_page() -> None:
                             ui.badge("On plan" if meal else "Open").props(
                                 "color=positive" if meal else "outline color=grey-7"
                             )
+                        if meal_calories:
+                            ui.label(meal_calories.label).classes("text-xs text-rose-700 font-black")
                         ui.label(formula_by_meal[meal_type]).classes(
                             "mobile-formula text-indigo-700 font-semibold mt-1"
                         )
@@ -540,7 +563,9 @@ def today_page() -> None:
                                     prefix = display_portion(item.portion)
                                     item_name = item.option_name if prefix == "Full" else f"{prefix} {item.option_name}"
                                     ui.label(item_name).classes("text-sm font-bold break-anywhere")
-                                    ui.badge(f"{item.quantity:g} {item.unit}").props("outline color=primary")
+                                    with ui.column().classes("items-end gap-0"):
+                                        ui.badge(f"{item.quantity:g} {item.unit}").props("outline color=primary")
+                                        ui.label(item_calorie_text(item)).classes("text-[9px] text-rose-700 font-semibold")
                         with ui.row().classes("mobile-meal-actions"):
                             ui.button(
                                 "Another", icon="refresh",
@@ -575,7 +600,7 @@ def today_page() -> None:
                     ui.label("Always visible—nothing to check off every day.").classes("text-xs subtle")
                     if not reminders:
                         empty_state("tips_and_updates", "No clinic reminders", "A nutritionist or administrator can add standard reminders.")
-                    for reminder in reminders[:4]:
+                    for reminder in [*personal_reminders, *reminders][:4]:
                         with ui.row().classes("food-row w-full items-start gap-3 py-3"):
                             ui.icon("lightbulb", size="18px").classes("text-amber-600 mt-1")
                             with ui.column().classes("gap-0 grow"):
@@ -600,6 +625,9 @@ def today_page() -> None:
                                 ui.label("DAILY MEAL SNAPSHOT").classes("eyebrow")
                                 ui.label(day.strftime("%A, %B %d, %Y")).classes("text-xl font-black")
                                 ui.label(plan.patient_name).classes("text-xs subtle")
+                                ui.label(day_calories.label).classes("text-sm font-black text-rose-700")
+                                if plan.energy_kcal:
+                                    ui.label(f"Daily plan target: {plan.energy_kcal:g} kcal").classes("text-[10px] subtle")
                             ui.button(
                                 icon="close",
                                 on_click=lambda: (state.update(snapshot=False), today_dashboard.refresh()),
@@ -607,6 +635,7 @@ def today_page() -> None:
                         with ui.element("div").classes("snapshot-meals"):
                             for meal_type in MEAL_TYPES:
                                 meal = next((saved for saved in meals if saved.meal_type == meal_type), None)
+                                meal_calories = summarize_calories(meal.items) if meal else None
                                 icon, _gradient, accent = meal_visuals[meal_type]
                                 with ui.element("section").classes("snapshot-meal"):
                                     with ui.row().classes("w-full items-center justify-between gap-2"):
@@ -616,6 +645,8 @@ def today_page() -> None:
                                         ui.badge("On plan" if meal else "Not planned").props(
                                             "color=positive" if meal else "outline color=grey-7"
                                         )
+                                    if meal_calories:
+                                        ui.label(meal_calories.label).classes("text-[10px] font-black text-rose-700")
                                     ui.label(formula_by_meal[meal_type]).classes(
                                         "text-[10px] leading-tight font-semibold text-indigo-700 mt-1"
                                     )
@@ -631,7 +662,9 @@ def today_page() -> None:
                                                 prefix = display_portion(item.portion)
                                                 item_name = item.option_name if prefix == "Full" else f"{prefix} {item.option_name}"
                                                 ui.label(item_name).classes("text-xs font-bold break-anywhere")
-                                                ui.badge(f"{item.quantity:g} {item.unit}").props("outline color=primary")
+                                                with ui.column().classes("items-end gap-0"):
+                                                    ui.badge(f"{item.quantity:g} {item.unit}").props("outline color=primary")
+                                                    ui.label(item_calorie_text(item)).classes("text-[8px] text-rose-700 font-semibold")
     today_dashboard()
 
 
@@ -701,7 +734,13 @@ def patient_plan_page() -> None:
                             ).classes("w-full rounded-xl bg-slate-50"):
                                 for option in group.options:
                                     with ui.row().classes("plan-option-row food-row w-full justify-between items-center gap-2 py-2"):
-                                        ui.label(option.name).classes("font-semibold break-anywhere")
+                                        with ui.column().classes("gap-0 grow"):
+                                            ui.label(option.name).classes("font-semibold break-anywhere")
+                                            calories = option_calories(option)
+                                            ui.label(
+                                                f"≈ {calories:.0f} kcal per full option"
+                                                if calories is not None else "Calories need verification"
+                                            ).classes("text-xs text-rose-700 font-semibold")
                                         ui.badge(f"{option.quantity:g} {option.unit}").props("outline color=primary")
 
         with ui.column().classes("w-full gap-3"):
@@ -749,6 +788,7 @@ def wellness_page() -> None:
         workouts = workouts_for_plan(session, plan.id)
         workout_entries = [(workout, workout_items(session, workout.id)) for workout in workouts]
         reminders = standard_reminders(session)
+        personal_reminders = patient_reminders(session, plan.id)
     exercise_total = sum(len(items) for _, items in workout_entries)
     muscle_groups = {
         item.muscle_group for _, items in workout_entries for item in items if item.muscle_group
@@ -818,24 +858,27 @@ def wellness_page() -> None:
                                             ui.badge(f"{item.sets} sets").props("color=indigo-1 text-color=indigo-9")
                                             ui.badge(f"{item.reps} reps").props("color=teal-1 text-color=teal-9")
                                             ui.badge(format_rest(item.rest_seconds)).props("outline color=grey-7")
-                                    if item.notes:
-                                        with ui.expansion("Technique & notes", icon="notes").classes("wellness-details w-full rounded-xl bg-white mt-3"):
-                                            ui.label(item.notes).classes("text-sm subtle leading-relaxed p-2 break-anywhere")
+                                    with ui.expansion("What this exercise is", icon="help_outline").classes("wellness-details w-full rounded-xl bg-white mt-3"):
+                                        ui.label(item.explanation).classes("text-sm leading-relaxed p-2 break-anywhere")
+                                    with ui.expansion("Technique & nutritionist notes", icon="notes").classes("wellness-details w-full rounded-xl bg-white mt-2"):
+                                        ui.label(item.notes).classes("text-sm subtle leading-relaxed p-2 break-anywhere")
 
         with ui.row().classes("wellness-heading w-full flex-nowrap items-start gap-3 mt-2"):
             with ui.element("div").classes("h-11 w-11 rounded-xl bg-amber-50 text-amber-700 flex items-center justify-center shrink-0"):
                 ui.icon("tips_and_updates", size="24px")
             with ui.column().classes("gap-0"):
-                ui.label("Clinic reminders").classes("text-2xl font-black")
-                ui.label("These are always here for reference—there is nothing to check off every day.").classes("text-sm subtle")
+                ui.label("Your reminders").classes("text-2xl font-black")
+                ui.label("Personal reminders appear first, followed by clinic-wide guidance. Nothing needs a daily checkbox.").classes("text-sm subtle")
         with ui.grid(columns=2).classes("responsive-grid-2 w-full gap-3"):
-            for reminder in reminders:
+            for reminder in [*personal_reminders, *reminders]:
                 with ui.card().classes("reminder-card app-card mobile-card w-full p-4"):
                     with ui.row().classes("items-start gap-3"):
                         with ui.element("div").classes("h-9 w-9 rounded-xl bg-amber-50 text-amber-700 flex items-center justify-center shrink-0"):
                             ui.icon("lightbulb", size="20px")
                         with ui.column().classes("gap-1 grow"):
                             ui.label(reminder.title).classes("font-black")
+                            if isinstance(reminder, PatientReminder):
+                                ui.badge("For you").props("color=indigo-1 text-color=indigo-9")
                             ui.label(reminder.details).classes("text-sm subtle leading-relaxed break-anywhere")
 
 
@@ -933,6 +976,11 @@ def patient_page() -> None:
                         with ui.column().classes("gap-0 grow"):
                             ui.label(option.name).classes("font-bold")
                             ui.label(f"Full amount: {option.quantity:g} {option.unit}").classes("text-xs subtle")
+                            calories = option_calories(option)
+                            ui.label(
+                                f"≈ {calories:.0f} kcal at Full"
+                                if calories is not None else "Calories need verification"
+                            ).classes("text-xs text-rose-700 font-semibold")
                         choices = PORTION_CHOICES if group.required else {0: "Not used", 1.0: "Full"}
                         controls[option.id] = ui.select(
                             choices, value=current.get(option.id, 0), label="Portion",
@@ -988,6 +1036,11 @@ def patient_page() -> None:
                                     with ui.column().classes("gap-0 grow"):
                                         ui.label(option.name).classes("font-bold")
                                         ui.label(f"Full amount: {option.quantity:g} {option.unit}").classes("text-xs subtle")
+                                        calories = option_calories(option)
+                                        ui.label(
+                                            f"≈ {calories:.0f} kcal at Full"
+                                            if calories is not None else "Calories need verification"
+                                        ).classes("text-xs text-rose-700 font-semibold")
                                     choices = PORTION_CHOICES if group.required else {0: "Not used", 1.0: "Full"}
                                     controls[group.id][option.id] = ui.select(
                                         choices,
@@ -1089,7 +1142,12 @@ def patient_page() -> None:
                                 with ui.row().classes("items-center gap-2"):
                                     ui.label(f"{portion_name(item.portion)} {item.option_name}").classes("font-bold")
                                     ui.badge(f"{item.quantity:g} {item.unit}").props("outline color=primary")
+                                    ui.label(item_calorie_text(item)).classes("text-xs text-rose-700 font-semibold")
                         ui.button("Change", icon="swap_horiz", on_click=lambda gid=group_id: choose_group_option(gid)).props("flat dense no-caps")
+                if state["draft"]:
+                    with ui.row().classes("w-full justify-between items-center rounded-xl bg-rose-50 border border-rose-100 p-3 mt-1"):
+                        ui.label("Estimated meal energy").classes("font-bold text-rose-900")
+                        ui.label(summarize_calories(state["draft"]).label).classes("font-black text-rose-800")
 
         render_draft()
         with ui.card_actions().classes("dialog-actions justify-between px-4 pb-4 pt-4"):
@@ -1140,6 +1198,7 @@ def patient_page() -> None:
             with ui.element("div").classes("week-grid"):
                 for offset in range(7):
                     day = start + timedelta(days=offset)
+                    day_meals = [meal for meal in meals if meal.planned_date == day]
                     with ui.card().classes("app-card day-card p-3"):
                         with ui.row().classes("w-full justify-between items-start mb-1"):
                             with ui.column().classes("gap-0"):
@@ -1147,6 +1206,10 @@ def patient_page() -> None:
                                 ui.label(day.strftime("%b %d")).classes("text-xs subtle")
                             if day == date.today():
                                 ui.badge("Today").props("color=primary")
+                        if day_meals:
+                            ui.label(planned_meals_calories(day_meals).label).classes(
+                                "text-xs font-black text-rose-700"
+                            )
                         for meal_type in MEAL_TYPES:
                             saved = next((m for m in meals if m.planned_date == day and m.meal_type == meal_type), None)
                             with ui.column().classes("slot slot-filled w-full p-2 mt-2" if saved else "slot w-full p-2 mt-2"):
@@ -1156,6 +1219,7 @@ def patient_page() -> None:
                                         ui.button(icon="close", on_click=lambda mid=saved.id: delete_saved(mid)).props("flat dense round size=xs color=grey-6")
                                 if saved:
                                     ui.label(" + ".join(saved_item_name(item) for item in saved.items)).classes("text-xs leading-snug")
+                                    ui.label(summarize_calories(saved.items).label).classes("text-[10px] font-black text-rose-700")
                                     ui.button("Edit meal", icon="edit", on_click=lambda d=day, mt=meal_type, sm=saved: open_generator(d, mt, sm)).props("flat dense no-caps color=primary").classes("self-start -ml-2")
                                 else:
                                     ui.button("Plan meal", icon="add", on_click=lambda d=day, mt=meal_type: open_generator(d, mt)).props("flat dense no-caps color=grey-7").classes("self-start -ml-2")
@@ -1317,6 +1381,58 @@ def nutritionist_page() -> None:
                 with ui.row().classes("option-field-row w-full gap-3"):
                     quantity = ui.number("Full-equivalent quantity", value=option.quantity if option else None, min=0, step=0.1).classes("grow")
                     unit = ui.select(UNITS, value=option.unit if option else "g", label="Unit").classes("grow")
+                initial_mode = "custom" if option and option.calorie_quality == "custom" else "catalog"
+                with ui.element("div").classes("w-full rounded-xl bg-rose-50 border border-rose-100 p-4 mt-2"):
+                    ui.label("PORTION CALORIES").classes("eyebrow text-rose-700")
+                    ui.label("USDA is the default. Use a package label for branded foods when available.").classes("text-sm font-semibold")
+                    calorie_mode = ui.select(
+                        {
+                            "catalog": "Use master / USDA reference",
+                            "custom": "Use package label or nutritionist value",
+                        },
+                        value=initial_mode,
+                        label="Calorie source",
+                    ).props("outlined dense").classes("w-full mt-2")
+                    calorie_value = ui.number(
+                        f"Calories per 1 {option.unit if option else 'unit'}",
+                        value=option.calories_per_unit if option else None,
+                        min=0,
+                        step=0.01,
+                    ).props("outlined dense").classes("w-full")
+                    calorie_note = ui.input(
+                        "Source / label note",
+                        value=option.calorie_note if option else "",
+                        placeholder="e.g. Brand label checked Aug 2026",
+                    ).props("outlined dense").classes("w-full")
+                    calorie_status_label = ui.label().classes("text-xs font-semibold text-rose-800")
+                    full_kcal_label = ui.label().classes("text-sm font-black text-rose-900")
+
+                def refresh_full_calories() -> None:
+                    try:
+                        kcal = float(quantity.value or 0) * float(calorie_value.value)
+                    except (TypeError, ValueError):
+                        kcal = None
+                    full_kcal_label.set_text(
+                        f"Estimated full option: ≈ {kcal:.0f} kcal"
+                        if kcal is not None else "Full option calories will remain unverified"
+                    )
+
+                def refresh_calorie_reference() -> None:
+                    reference = calorie_reference_for(ingredient.value or "", unit.value or "")
+                    if calorie_mode.value == "catalog":
+                        calorie_value.set_value(reference.calories_per_unit if reference else None)
+                        calorie_note.set_value(reference.note if reference else "")
+                        calorie_value.set_enabled(False)
+                        calorie_note.set_enabled(False)
+                        detail = reference_status(reference)
+                        if reference:
+                            detail += f" · {reference.reference_food}"
+                    else:
+                        calorie_value.set_enabled(True)
+                        calorie_note.set_enabled(True)
+                        detail = "Enter the value for one selected unit and record the package or recipe source."
+                    calorie_status_label.set_text(detail)
+                    refresh_full_calories()
 
                 if not option:
                     def choose_category(event) -> None:
@@ -1331,17 +1447,33 @@ def nutritionist_page() -> None:
                         ingredient.set_value(food.ingredient)
                         unit.set_value(food.unit)
                         quantity.set_value(None)
+                        refresh_calorie_reference()
 
                     category.on_value_change(choose_category)
                     master_food.on_value_change(choose_master_food)
+
+                calorie_mode.on_value_change(lambda: refresh_calorie_reference())
+                ingredient.on_value_change(lambda: refresh_calorie_reference())
+                unit.on_value_change(lambda: refresh_calorie_reference())
+                quantity.on_value_change(lambda: refresh_calorie_reference())
+                calorie_value.on_value_change(lambda: refresh_full_calories())
+                refresh_calorie_reference()
 
             def save_option() -> None:
                 try:
                     with get_session() as session:
                         if option:
-                            update_option(session, option.id, option_name.value, ingredient.value, quantity.value, unit.value)
+                            update_option(
+                                session, option.id, option_name.value, ingredient.value,
+                                quantity.value, unit.value, calorie_value.value,
+                                calorie_note.value or "", calorie_mode.value,
+                            )
                         else:
-                            create_option(session, group_id, option_name.value, ingredient.value, quantity.value, unit.value)
+                            create_option(
+                                session, group_id, option_name.value, ingredient.value,
+                                quantity.value, unit.value, calorie_value.value,
+                                calorie_note.value or "", calorie_mode.value,
+                            )
                     dialog.close()
                     ui.notify("Patient-specific option saved", type="positive", position="top")
                     catalog.refresh()
@@ -1756,6 +1888,11 @@ def nutritionist_page() -> None:
                                         with ui.column().classes("gap-0 min-w-0"):
                                             ui.label(option.name).classes("font-bold")
                                             ui.label(option.ingredient).classes("text-xs subtle")
+                                            calories = option_calories(option)
+                                            ui.label(
+                                                f"≈ {calories:.0f} kcal · {reference_status(calorie_reference_for(option.ingredient, option.unit)) if option.calorie_quality != 'custom' else 'Custom / label'}"
+                                                if calories is not None else "Calories need verification"
+                                            ).classes("text-xs text-rose-700 font-semibold")
                                         with ui.row().classes("items-center gap-0"):
                                             ui.badge(f"{option.quantity:g} {option.unit}").props("outline color=primary")
                                             ui.button(icon="edit", on_click=lambda gid=group.id, o=option: option_dialog(gid, o)).props("flat dense round color=grey-7")
@@ -1867,6 +2004,11 @@ def nutritionist_wellness_page() -> None:
                     label="Muscle group", new_value_mode="add-unique",
                 ).props("outlined use-input").classes("w-full")
                 equipment = ui.input("Equipment", value=exercise.equipment if exercise else "").props("outlined").classes("w-full")
+                explanation = ui.textarea(
+                    "What this exercise is",
+                    value=exercise.explanation if exercise else "",
+                    placeholder="Plain-language explanation of the movement and main muscles trained.",
+                ).props("outlined autogrow").classes("w-full")
                 with ui.row().classes("prescription-fields w-full gap-3"):
                     sets = ui.number("Default sets", value=exercise.default_sets if exercise else 3, min=1, step=1).props("outlined").classes("grow")
                     reps = ui.input("Default reps", value=exercise.default_reps if exercise else "10").props("outlined").classes("grow")
@@ -1883,6 +2025,7 @@ def nutritionist_wellness_page() -> None:
                             session, name.value or "", muscle.value or "", equipment.value or "",
                             instructions.value or "", int(sets.value or 0), reps.value or "",
                             int(rest.value or 0), user.id, exercise.id if exercise else None,
+                            explanation=explanation.value or "",
                         )
                     dialog.close()
                     ui.notify("Master exercise saved", type="positive", position="top")
@@ -1926,6 +2069,7 @@ def nutritionist_wellness_page() -> None:
                                             with ui.column().classes("gap-1 grow"):
                                                 ui.label(exercise.name).classes("font-black")
                                                 ui.label(exercise.equipment or "No equipment specified").classes("text-xs subtle")
+                                                ui.label(exercise.explanation).classes("text-xs text-slate-700 leading-relaxed")
                                                 with ui.row().classes("gap-1"):
                                                     ui.badge(f"{exercise.default_sets} sets").props("color=indigo-1 text-color=indigo-9")
                                                     ui.badge(f"{exercise.default_reps} reps").props("color=teal-1 text-color=teal-9")
@@ -1973,37 +2117,172 @@ def nutritionist_wellness_page() -> None:
                 ui.button("Save reminder", icon="save", on_click=save).props("unelevated no-caps")
         dialog.open()
 
-    def reminders_dialog() -> None:
-        with ui.dialog() as dialog, ui.card().classes("responsive-dialog w-[min(820px,97vw)] max-h-[94vh] p-2"):
+    def patient_reminder_form(
+        plan_id: int, reminder: PatientReminder | None = None, after_save=None
+    ) -> None:
+        with ui.dialog() as dialog, ui.card().classes("responsive-dialog w-[min(560px,96vw)] p-2"):
+            with ui.card_section():
+                ui.label("Edit patient reminder" if reminder else "New patient reminder").classes("text-2xl font-black")
+                ui.label("This reminder belongs only to the selected patient's profile.").classes("subtle")
+                title = ui.input("Short title", value=reminder.title if reminder else "").props("outlined").classes("w-full mt-4")
+                details = ui.textarea("Helpful explanation", value=reminder.details if reminder else "").props("outlined autogrow").classes("w-full")
+
+            def save() -> None:
+                if run_change(
+                    lambda session: save_patient_reminder(
+                        session, plan_id, title.value or "", details.value or "",
+                        reminder.id if reminder else None,
+                    ),
+                    "Patient reminder saved",
+                ):
+                    dialog.close()
+                    if after_save:
+                        after_save()
+
+            with ui.card_actions().classes("justify-end"):
+                ui.button("Cancel", on_click=dialog.close).props("flat no-caps")
+                ui.button("Save reminder", icon="save", on_click=save).props("unelevated no-caps")
+        dialog.open()
+
+    def save_reminder_template_dialog(reminder: PatientReminder, after_save=None) -> None:
+        with ui.dialog() as dialog, ui.card().classes("responsive-dialog w-[min(520px,96vw)] p-2"):
+            with ui.card_section():
+                ui.label("Save reminder as template").classes("text-2xl font-black")
+                ui.label("Future patient reminders will be independent copies.").classes("subtle")
+                title = ui.input("Template title", value=reminder.title).props("outlined").classes("w-full mt-4")
+                make_global = ui.switch("Make available to every nutritionist", value=False) if user.role == "admin" else None
+
+            def save() -> None:
+                if run_change(
+                    lambda session: save_patient_reminder_as_template(
+                        session, reminder.id, user.id, title.value or "",
+                        make_global.value if make_global else False,
+                    ), "Reminder template saved",
+                ):
+                    dialog.close()
+                    if after_save:
+                        after_save()
+
+            with ui.card_actions().classes("justify-end"):
+                ui.button("Cancel", on_click=dialog.close).props("flat no-caps")
+                ui.button("Save template", icon="library_add", on_click=save).props("unelevated no-caps")
+        dialog.open()
+
+    def copy_reminder_dialog(reminder: PatientReminder, source_plan_id: int, after_save=None) -> None:
+        with get_session() as session:
+            destinations = {}
+            for patient in patients:
+                destination_plan = active_plan_for(session, patient.id)
+                if destination_plan and destination_plan.id != source_plan_id:
+                    destinations[destination_plan.id] = patient.full_name
+        if not destinations:
+            ui.notify("No other assigned patient has an active plan yet.", type="warning", position="top")
+            return
+        with ui.dialog() as dialog, ui.card().classes("responsive-dialog w-[min(520px,96vw)] p-2"):
+            with ui.card_section():
+                ui.label("Copy reminder to another patient").classes("text-2xl font-black")
+                ui.label("The destination gets an independent copy that can be edited safely.").classes("subtle")
+                destination = ui.select(destinations, value=next(iter(destinations)), label="Destination patient").props("outlined").classes("w-full mt-4")
+
+            def copy() -> None:
+                if run_change(
+                    lambda session: copy_patient_reminder(session, reminder.id, int(destination.value)),
+                    "Reminder copied to patient",
+                ):
+                    dialog.close()
+                    if after_save:
+                        after_save()
+
+            with ui.card_actions().classes("justify-end"):
+                ui.button("Cancel", on_click=dialog.close).props("flat no-caps")
+                ui.button("Copy reminder", icon="content_copy", on_click=copy).props("unelevated no-caps")
+        dialog.open()
+
+    def reminders_dialog(plan_id: int) -> None:
+        with ui.dialog() as dialog, ui.card().classes("responsive-dialog w-[min(900px,97vw)] max-h-[94vh] p-2"):
             with ui.card_section().classes("pb-2"):
                 with ui.row().classes("dialog-heading w-full items-start justify-between gap-3"):
                     with ui.column().classes("gap-0"):
-                        ui.label("CLINIC-WIDE WELLNESS").classes("eyebrow")
-                        ui.label("Standard reminders").classes("text-2xl font-black")
-                        ui.label("Shown to every patient as reference, never as a daily task list.").classes("subtle")
-                    ui.button("Add reminder", icon="add", on_click=lambda: reminder_form(after_save=reminder_list.refresh)).props("unelevated no-caps")
+                        ui.label("REMINDER CENTER").classes("eyebrow")
+                        ui.label("Patient, templates, and clinic defaults").classes("text-2xl font-black")
+                        ui.label("Apply reusable copies to individual profiles; clinic defaults remain visible to everyone.").classes("subtle")
+                    with ui.row().classes("responsive-actions gap-2"):
+                        ui.button("New patient reminder", icon="person_add", on_click=lambda: patient_reminder_form(plan_id, after_save=reminder_list.refresh)).props("unelevated no-caps")
+                        ui.button("New clinic default", icon="campaign", on_click=lambda: reminder_form(after_save=reminder_list.refresh)).props("outline no-caps")
 
             @ui.refreshable
             def reminder_list() -> None:
                 with get_session() as session:
-                    reminders = standard_reminders(session)
-                with ui.scroll_area().classes("w-full h-[62vh] px-4"):
-                    with ui.column().classes("w-full gap-2 pb-4"):
-                        for reminder in reminders:
-                            with ui.element("div").classes("library-row w-full rounded-xl border border-slate-200 p-4"):
-                                with ui.row().classes("library-row-main w-full items-start justify-between gap-3"):
-                                    with ui.column().classes("gap-1 grow"):
-                                        ui.label(reminder.title).classes("font-black")
-                                        ui.label(reminder.details).classes("text-sm subtle break-anywhere")
-                                    with ui.row().classes("compact-icon-actions gap-0"):
-                                        ui.button(icon="edit", on_click=lambda saved=reminder: reminder_form(saved, reminder_list.refresh)).props("flat dense round")
-                                        ui.button(
-                                            icon="delete_outline",
-                                            on_click=lambda saved=reminder: confirm_dialog(
-                                                "Remove this standard reminder?", "It will disappear for every patient.",
-                                                lambda: (run_change(lambda session: deactivate_standard_reminder(session, saved.id), "Reminder removed"), reminder_list.refresh()),
-                                            ),
-                                        ).props("flat dense round color=negative")
+                    personal = patient_reminders(session, plan_id)
+                    templates = reminder_templates_for(session, user.id, user.role == "admin")
+                    standards = standard_reminders(session)
+                with ui.scroll_area().classes("w-full h-[66vh] px-4"):
+                    with ui.column().classes("w-full gap-4 pb-4"):
+                        with ui.column().classes("w-full gap-2"):
+                            ui.label("THIS PATIENT").classes("eyebrow")
+                            if not personal:
+                                ui.label("No patient-specific reminders yet.").classes("text-sm subtle")
+                            for reminder in personal:
+                                with ui.element("div").classes("library-row w-full rounded-xl border border-indigo-100 bg-indigo-50/40 p-4"):
+                                    with ui.row().classes("library-row-main w-full items-start justify-between gap-3"):
+                                        with ui.column().classes("gap-1 grow"):
+                                            ui.label(reminder.title).classes("font-black")
+                                            ui.label(reminder.details).classes("text-sm subtle break-anywhere")
+                                        with ui.row().classes("compact-icon-actions gap-0"):
+                                            ui.button(icon="edit", on_click=lambda saved=reminder: patient_reminder_form(plan_id, saved, reminder_list.refresh)).props("flat dense round")
+                                            ui.button(icon="library_add", on_click=lambda saved=reminder: save_reminder_template_dialog(saved, reminder_list.refresh)).props("flat dense round color=primary").tooltip("Save as template")
+                                            ui.button(icon="person_add", on_click=lambda saved=reminder: copy_reminder_dialog(saved, plan_id, reminder_list.refresh)).props("flat dense round color=secondary").tooltip("Copy to another patient")
+                                            ui.button(
+                                                icon="delete_outline",
+                                                on_click=lambda saved=reminder: confirm_dialog(
+                                                    "Delete patient reminder?", "The reusable template, if any, is not affected.",
+                                                    lambda: (run_change(lambda session: delete_patient_reminder(session, saved.id), "Patient reminder deleted"), reminder_list.refresh()),
+                                                ),
+                                            ).props("flat dense round color=negative")
+
+                        ui.separator()
+                        with ui.column().classes("w-full gap-2"):
+                            ui.label("REUSABLE REMINDER TEMPLATES").classes("eyebrow")
+                            if not templates:
+                                ui.label("Save any patient reminder as a template to reuse it here.").classes("text-sm subtle")
+                            for template in templates:
+                                with ui.element("div").classes("library-row w-full rounded-xl border border-teal-100 bg-teal-50/40 p-4"):
+                                    with ui.row().classes("library-row-main w-full items-start justify-between gap-3"):
+                                        with ui.column().classes("gap-1 grow"):
+                                            ui.label(template.title).classes("font-black")
+                                            ui.label(template.details).classes("text-sm subtle break-anywhere")
+                                        with ui.row().classes("responsive-actions gap-1"):
+                                            ui.button(
+                                                "Apply", icon="content_copy",
+                                                on_click=lambda saved=template: (run_change(lambda session: apply_reminder_template(session, plan_id, saved.id), "Template applied to patient"), reminder_list.refresh()),
+                                            ).props("unelevated dense no-caps")
+                                            if user.role == "admin" or template.created_by_id == user.id:
+                                                ui.button(
+                                                    icon="delete_outline",
+                                                    on_click=lambda saved=template: confirm_dialog(
+                                                        "Remove reminder template?", "Existing patient reminders are not affected.",
+                                                        lambda: (run_change(lambda session: deactivate_reminder_template(session, saved.id), "Template removed"), reminder_list.refresh()),
+                                                    ),
+                                                ).props("flat dense round color=negative")
+
+                        ui.separator()
+                        with ui.column().classes("w-full gap-2"):
+                            ui.label("CLINIC-WIDE DEFAULTS").classes("eyebrow")
+                            for reminder in standards:
+                                with ui.element("div").classes("library-row w-full rounded-xl border border-slate-200 p-4"):
+                                    with ui.row().classes("library-row-main w-full items-start justify-between gap-3"):
+                                        with ui.column().classes("gap-1 grow"):
+                                            ui.label(reminder.title).classes("font-black")
+                                            ui.label(reminder.details).classes("text-sm subtle break-anywhere")
+                                        with ui.row().classes("compact-icon-actions gap-0"):
+                                            ui.button(icon="edit", on_click=lambda saved=reminder: reminder_form(saved, reminder_list.refresh)).props("flat dense round")
+                                            ui.button(
+                                                icon="delete_outline",
+                                                on_click=lambda saved=reminder: confirm_dialog(
+                                                    "Remove this clinic default?", "It will disappear for every patient.",
+                                                    lambda: (run_change(lambda session: deactivate_standard_reminder(session, saved.id), "Reminder removed"), reminder_list.refresh()),
+                                                ),
+                                            ).props("flat dense round color=negative")
             reminder_list()
             with ui.card_actions().classes("justify-end"):
                 ui.button("Done", on_click=dialog.close).props("flat no-caps")
@@ -2030,6 +2309,11 @@ def nutritionist_wellness_page() -> None:
                     "Muscle group",
                     value=item.muscle_group if item else (default_exercise.muscle_group if default_exercise else ""),
                 ).props("outlined").classes("w-full" if item else "hidden")
+                with ui.element("div").classes("w-full rounded-xl bg-indigo-50 border border-indigo-100 p-3"):
+                    ui.label("WHAT THIS EXERCISE IS").classes("eyebrow")
+                    exercise_explanation = ui.label(
+                        item.explanation if item else (default_exercise.explanation if default_exercise else "Choose an exercise to see its explanation.")
+                    ).classes("text-sm leading-relaxed")
                 with ui.row().classes("prescription-fields w-full gap-3 mt-3"):
                     sets = ui.number(
                         "Sets", value=item.sets if item else (default_exercise.default_sets if default_exercise else 3),
@@ -2055,6 +2339,7 @@ def nutritionist_wellness_page() -> None:
                             reps.set_value(exercise.default_reps)
                             rest.set_value(exercise.default_rest_seconds)
                             notes.set_value(exercise.instructions)
+                            exercise_explanation.set_text(exercise.explanation)
                     selected.on_value_change(choose_exercise)
 
             def save() -> None:
@@ -2137,6 +2422,32 @@ def nutritionist_wellness_page() -> None:
                 ui.button("Save template", icon="library_add", on_click=save).props("unelevated no-caps")
         dialog.open()
 
+    def save_block_template_dialog(workout: PatientWorkout, muscle_group: str) -> None:
+        with ui.dialog() as dialog, ui.card().classes("responsive-dialog w-[min(520px,96vw)] p-2"):
+            with ui.card_section():
+                ui.label("Save exercise block as template").classes("text-2xl font-black")
+                ui.label(
+                    f"Copies the {muscle_group} section with its exact exercises, sets, repetitions, rest, explanations, and notes."
+                ).classes("subtle")
+                name = ui.input(
+                    "Template name", value=f"{muscle_group} block"
+                ).props("outlined").classes("w-full mt-4")
+                global_template = ui.switch("Make available to every nutritionist", value=False) if user.role == "admin" else None
+
+            def save() -> None:
+                if run_change(
+                    lambda session: save_exercise_block_as_template(
+                        session, workout.id, muscle_group, name.value or "", user.id,
+                        global_template.value if global_template else False,
+                    ), "Exercise-block template saved",
+                ):
+                    dialog.close()
+
+            with ui.card_actions().classes("justify-end"):
+                ui.button("Cancel", on_click=dialog.close).props("flat no-caps")
+                ui.button("Save block template", icon="library_add", on_click=save).props("unelevated no-caps")
+        dialog.open()
+
     def templates_dialog(plan_id: int) -> None:
         with ui.dialog() as dialog, ui.card().classes("responsive-dialog w-[min(820px,97vw)] max-h-[94vh] p-2"):
             with ui.card_section().classes("pb-2"):
@@ -2149,6 +2460,8 @@ def nutritionist_wellness_page() -> None:
                 with get_session() as session:
                     templates = workout_templates_for(session, user.id, user.role == "admin")
                     entries = [(template, template_items(session, template.id)) for template in templates]
+                    destination_workouts = workouts_for_plan(session, plan_id)
+                workout_choices = {workout.id: workout.name for workout in destination_workouts}
                 with ui.scroll_area().classes("w-full h-[62vh] px-4"):
                     with ui.column().classes("w-full gap-3 pb-4"):
                         if not entries:
@@ -2159,15 +2472,38 @@ def nutritionist_wellness_page() -> None:
                                     with ui.column().classes("gap-1 grow"):
                                         ui.label(template.name).classes("font-black")
                                         ui.label(template.description or "Reusable workout structure").classes("text-sm subtle")
-                                        ui.badge(f"{len(items)} exercises").props("outline color=primary")
+                                        with ui.row().classes("gap-1"):
+                                            ui.badge(
+                                                "Exercise block" if template.template_kind == "exercise_block" else "Full workout"
+                                            ).props("color=teal-1 text-color=teal-9")
+                                            ui.badge(f"{len(items)} exercises").props("outline color=primary")
                                     with ui.row().classes("responsive-actions gap-2"):
-                                        def apply(saved=template) -> None:
-                                            if run_change(
-                                                lambda session: create_workout_from_template(session, plan_id, saved.id),
-                                                "Template applied to patient",
-                                            ):
-                                                dialog.close()
-                                        ui.button("Apply", icon="content_copy", on_click=apply).props("unelevated dense no-caps")
+                                        if template.template_kind == "exercise_block":
+                                            destination = ui.select(
+                                                workout_choices,
+                                                value=next(iter(workout_choices), None),
+                                                label="Add to workout",
+                                            ).props("outlined dense").classes("w-44")
+
+                                            def apply_block(saved=template, target=destination) -> None:
+                                                if not target.value:
+                                                    ui.notify("Create a patient workout first.", type="warning", position="top")
+                                                    return
+                                                if run_change(
+                                                    lambda session: apply_exercise_block_template(
+                                                        session, int(target.value), saved.id
+                                                    ), "Exercise block applied to workout",
+                                                ):
+                                                    dialog.close()
+                                            ui.button("Apply block", icon="playlist_add", on_click=apply_block).props("unelevated dense no-caps")
+                                        else:
+                                            def apply(saved=template) -> None:
+                                                if run_change(
+                                                    lambda session: create_workout_from_template(session, plan_id, saved.id),
+                                                    "Template applied to patient",
+                                                ):
+                                                    dialog.close()
+                                            ui.button("Apply workout", icon="content_copy", on_click=apply).props("unelevated dense no-caps")
                                         if user.role == "admin" or template.created_by_id == user.id:
                                             ui.button(
                                                 icon="delete_outline",
@@ -2224,7 +2560,10 @@ def nutritionist_wellness_page() -> None:
                     ui.button("New workout", icon="add", on_click=lambda: workout_form(plan.id)).props("unelevated no-caps")
                     ui.button("Use template", icon="content_copy", on_click=lambda: templates_dialog(plan.id)).props("outline no-caps")
                     ui.button(f"Exercise library · {catalog_count}", icon="fitness_center", on_click=exercise_library_dialog).props("outline no-caps")
-                    ui.button(f"Reminders · {reminder_count}", icon="tips_and_updates", on_click=reminders_dialog).props("flat no-caps")
+                    ui.button(
+                        f"Reminder center · {reminder_count}", icon="tips_and_updates",
+                        on_click=lambda pid=plan.id: reminders_dialog(pid),
+                    ).props("flat no-caps")
 
             if not workout_entries:
                 with ui.card().classes("app-card w-full"):
@@ -2264,6 +2603,10 @@ def nutritionist_wellness_page() -> None:
                                 with ui.row().classes("items-center gap-2"):
                                     ui.label(muscle_group or "Full body").classes("text-sm font-black uppercase tracking-wide text-teal-800")
                                     ui.separator().classes("grow")
+                                    ui.button(
+                                        "Save block", icon="library_add",
+                                        on_click=lambda saved=workout, group=muscle_group: save_block_template_dialog(saved, group),
+                                    ).props("flat dense no-caps color=primary")
                                 for item in grouped_items:
                                     with ui.element("div").classes("builder-exercise-row w-full rounded-xl border border-slate-200 bg-slate-50 p-3"):
                                         with ui.row().classes("builder-exercise-main w-full items-start justify-between gap-3"):
@@ -2275,8 +2618,9 @@ def nutritionist_wellness_page() -> None:
                                                     ui.badge(f"{item.sets} sets").props("color=indigo-1 text-color=indigo-9")
                                                     ui.badge(f"{item.reps} reps").props("color=teal-1 text-color=teal-9")
                                                     ui.badge(format_rest(item.rest_seconds)).props("outline color=grey-7")
+                                                ui.label(f"What it is: {item.explanation}").classes("guidance-preview text-xs text-slate-700")
                                                 if item.notes:
-                                                    ui.label(item.notes).classes("guidance-preview text-xs subtle")
+                                                    ui.label(f"Notes: {item.notes}").classes("guidance-preview text-xs subtle")
                                             with ui.row().classes("compact-icon-actions gap-0"):
                                                 ui.button(icon="arrow_upward", on_click=lambda iid=item.id: run_change(lambda session: move_workout_exercise_position(session, iid, -1), "Exercise moved")).props("flat dense round").tooltip("Move up")
                                                 ui.button(icon="arrow_downward", on_click=lambda iid=item.id: run_change(lambda session: move_workout_exercise_position(session, iid, 1), "Exercise moved")).props("flat dense round").tooltip("Move down")

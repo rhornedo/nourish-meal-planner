@@ -3,6 +3,7 @@ from dataclasses import dataclass
 from sqlmodel import Session, select
 
 from ..models import MealGroup, MealOption, PlannedMealItem
+from .nutrition import set_custom_calories, use_catalog_reference
 
 
 class CatalogError(ValueError):
@@ -67,6 +68,9 @@ def create_option(
     ingredient: str,
     quantity: float,
     unit: str,
+    calories_per_unit: float | None = None,
+    calorie_note: str = "",
+    calorie_mode: str = "catalog",
 ) -> MealOption:
     _validate_option(name, ingredient, quantity, unit)
     if not session.get(MealGroup, group_id):
@@ -78,6 +82,10 @@ def create_option(
         quantity=float(quantity),
         unit=unit.strip(),
     )
+    if calorie_mode == "custom":
+        set_custom_calories(option, calories_per_unit, calorie_note)
+    else:
+        use_catalog_reference(option)
     session.add(option)
     session.commit()
     session.refresh(option)
@@ -91,6 +99,9 @@ def update_option(
     ingredient: str,
     quantity: float,
     unit: str,
+    calories_per_unit: float | None = None,
+    calorie_note: str = "",
+    calorie_mode: str = "catalog",
 ) -> MealOption:
     _validate_option(name, ingredient, quantity, unit)
     option = session.get(MealOption, option_id)
@@ -100,6 +111,10 @@ def update_option(
     option.ingredient = ingredient.strip()
     option.quantity = float(quantity)
     option.unit = unit.strip()
+    if calorie_mode == "custom":
+        set_custom_calories(option, calories_per_unit, calorie_note)
+    else:
+        use_catalog_reference(option)
     session.add(option)
     session.commit()
     session.refresh(option)
@@ -172,6 +187,12 @@ def transfer_group(
                 ingredient=option.ingredient,
                 quantity=option.quantity,
                 unit=option.unit,
+                calories_per_unit=option.calories_per_unit,
+                calorie_source=option.calorie_source,
+                calorie_source_url=option.calorie_source_url,
+                calorie_reference_food=option.calorie_reference_food,
+                calorie_quality=option.calorie_quality,
+                calorie_note=option.calorie_note,
             ))
             identities.add(identity)
             added += 1
@@ -204,6 +225,12 @@ def transfer_group(
                 ingredient=option.ingredient,
                 quantity=option.quantity,
                 unit=option.unit,
+                calories_per_unit=option.calories_per_unit,
+                calorie_source=option.calorie_source,
+                calorie_source_url=option.calorie_source_url,
+                calorie_reference_food=option.calorie_reference_food,
+                calorie_quality=option.calorie_quality,
+                calorie_note=option.calorie_note,
             ))
         added = len(source.options)
         kept = 0

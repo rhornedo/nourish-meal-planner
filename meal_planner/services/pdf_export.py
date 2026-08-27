@@ -19,6 +19,7 @@ from reportlab.platypus import (
 )
 
 from ..models import DietPlan, MealGroup, PatientGuidance, PlannedMeal
+from .nutrition import option_calories, planned_meals_calories, summarize_calories
 
 
 INDIGO = colors.HexColor("#4F46E5")
@@ -41,6 +42,16 @@ def _portion(value: float) -> str:
 
 def _paragraph(text: str, style: ParagraphStyle) -> Paragraph:
     return Paragraph(escape(text).replace("\n", "<br/>"), style)
+
+
+def _pdf_calorie_label(summary) -> str:
+    if not summary.item_count:
+        return "No calories planned"
+    if summary.unverified_items:
+        if summary.known_kcal:
+            return f"At least {summary.known_kcal:.0f} kcal; {summary.unverified_items} item(s) need verification"
+        return f"Calories need verification for {summary.unverified_items} item(s)"
+    return f"Estimated {summary.known_kcal:.0f} kcal"
 
 
 def build_weekly_plan_pdf(
@@ -146,7 +157,10 @@ def build_weekly_plan_pdf(
             [meal for meal in meals if meal.planned_date == day],
             key=lambda meal: meal_order.get(meal.meal_type, 99),
         )
-        elements = [Paragraph(f"{day:%A, %B %d}", styles["day"])]
+        day_label = f"{day:%A, %B %d}"
+        if day_meals:
+            day_label += f" | {_pdf_calorie_label(planned_meals_calories(day_meals))}"
+        elements = [Paragraph(day_label, styles["day"])]
         if not day_meals:
             empty = Table([[_paragraph("No meals planned", styles["small"])]], colWidths=[doc.width])
             empty.setStyle(TableStyle([
@@ -162,7 +176,7 @@ def build_weekly_plan_pdf(
             for item in meal.items:
                 grouped[item.group_name].append(item)
             rows = [[
-                Paragraph(meal.meal_type.upper(), styles["white"]),
+                Paragraph(f"{meal.meal_type.upper()} | {_pdf_calorie_label(summarize_calories(meal.items))}", styles["white"]),
                 Paragraph("FOODS", styles["white"]),
                 Paragraph("EXACT AMOUNT", styles["white"]),
             ]]
@@ -171,7 +185,9 @@ def build_weekly_plan_pdf(
                     f"{_portion(item.portion)} {item.option_name}" for item in items
                 )
                 amounts = ", ".join(
-                    f"{_quantity(item.quantity)} {item.unit}" for item in items
+                    f"{_quantity(item.quantity)} {item.unit}"
+                    + (f" ({item.calories_kcal:.0f} kcal)" if item.calories_kcal is not None else " (calories to verify)")
+                    for item in items
                 )
                 rows.append([
                     _paragraph(group_name, styles["body"]),
@@ -390,12 +406,15 @@ def build_meals_pdf(plan: DietPlan, start: date, meals: list[PlannedMeal]) -> by
             [meal for meal in meals if meal.planned_date == day],
             key=lambda meal: meal_order.get(meal.meal_type, 99),
         )
-        block = [Paragraph(f"{day:%A, %B %d}", styles["day"])]
+        day_label = f"{day:%A, %B %d}"
+        if day_meals:
+            day_label += f" | {_pdf_calorie_label(planned_meals_calories(day_meals))}"
+        block = [Paragraph(day_label, styles["day"])]
         if not day_meals:
             block.append(Paragraph("No meals planned.", styles["small"]))
         for meal in day_meals:
             rows = [[
-                Paragraph(meal.meal_type.upper(), styles["white"]),
+                Paragraph(f"{meal.meal_type.upper()} | {_pdf_calorie_label(summarize_calories(meal.items))}", styles["white"]),
                 Paragraph("FOOD", styles["white"]),
                 Paragraph("EXACT AMOUNT", styles["white"]),
             ]]
@@ -406,7 +425,9 @@ def build_meals_pdf(plan: DietPlan, start: date, meals: list[PlannedMeal]) -> by
                         f"{_portion(item.portion)} {item.option_name}" for item in items
                     ), styles["body"]),
                     _paragraph(", ".join(
-                        f"{_quantity(item.quantity)} {item.unit}" for item in items
+                        f"{_quantity(item.quantity)} {item.unit}"
+                        + (f" ({item.calories_kcal:.0f} kcal)" if item.calories_kcal is not None else " (calories to verify)")
+                        for item in items
                     ), styles["body"]),
                 ])
             table = Table(rows, colWidths=[34 * mm, 93 * mm, 49 * mm], repeatRows=1)
@@ -478,7 +499,11 @@ def build_formula_pdf(plan: DietPlan, groups: list[MealGroup]) -> bytes:
                 rows.append([
                     _paragraph("Required" if group.required else "Optional", styles["body"]),
                     _paragraph(option.name, styles["body"]),
-                    _paragraph(f"{_quantity(option.quantity)} {option.unit}", styles["body"]),
+                    _paragraph(
+                        f"{_quantity(option.quantity)} {option.unit} | "
+                        + (f"Est. {option_calories(option):.0f} kcal" if option_calories(option) is not None else "Calories to verify"),
+                        styles["body"],
+                    ),
                 ])
             table = Table(rows, colWidths=[34 * mm, 93 * mm, 49 * mm], repeatRows=1)
             table.setStyle(_standard_table_style(TEAL if not group.required else INDIGO))

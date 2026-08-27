@@ -37,6 +37,12 @@ class MealOption(SQLModel, table=True):
     ingredient: str
     quantity: float
     unit: str
+    calories_per_unit: Optional[float] = None
+    calorie_source: str = ""
+    calorie_source_url: str = ""
+    calorie_reference_food: str = ""
+    calorie_quality: str = "unverified"
+    calorie_note: str = ""
     group: Optional[MealGroup] = Relationship(back_populates="options")
 
 
@@ -62,6 +68,10 @@ class PlannedMealItem(SQLModel, table=True):
     quantity: float
     unit: str
     portion: float = 1.0
+    calories_kcal: Optional[float] = None
+    calorie_source: str = ""
+    calorie_source_url: str = ""
+    calorie_quality: str = "unverified"
     planned_meal: Optional[PlannedMeal] = Relationship(back_populates="items")
 
 
@@ -105,6 +115,7 @@ class ExerciseCatalogItem(SQLModel, table=True):
     name: str = Field(index=True)
     muscle_group: str = Field(index=True)
     equipment: str = ""
+    explanation: str = ""
     instructions: str = ""
     default_sets: int = 3
     default_reps: str = "10"
@@ -131,6 +142,7 @@ class PatientWorkoutExercise(SQLModel, table=True):
     exercise_name: str
     muscle_group: str
     equipment: str = ""
+    explanation: str = ""
     sets: int = 3
     reps: str = "10"
     rest_seconds: int = 60
@@ -142,6 +154,7 @@ class WorkoutTemplate(SQLModel, table=True):
     id: Optional[int] = Field(default=None, primary_key=True)
     name: str = Field(index=True)
     description: str = ""
+    template_kind: str = "workout"  # workout or exercise_block
     created_by_id: Optional[int] = Field(default=None, foreign_key="user.id", index=True)
     is_global: bool = False
     active: bool = True
@@ -155,6 +168,7 @@ class WorkoutTemplateExercise(SQLModel, table=True):
     exercise_name: str
     muscle_group: str
     equipment: str = ""
+    explanation: str = ""
     sets: int = 3
     reps: str = "10"
     rest_seconds: int = 60
@@ -172,3 +186,27 @@ class StandardReminder(SQLModel, table=True):
     created_by_id: Optional[int] = Field(default=None, foreign_key="user.id", index=True)
     active: bool = True
     created_at: datetime = Field(default_factory=lambda: datetime.now(UTC))
+
+
+class ReminderTemplate(SQLModel, table=True):
+    """Reusable reminder that can be copied into one or more patient plans."""
+
+    id: Optional[int] = Field(default=None, primary_key=True)
+    title: str = Field(index=True)
+    details: str = ""
+    created_by_id: Optional[int] = Field(default=None, foreign_key="user.id", index=True)
+    is_global: bool = False
+    active: bool = True
+    created_at: datetime = Field(default_factory=lambda: datetime.now(UTC))
+
+
+class PatientReminder(SQLModel, table=True):
+    """Independent patient-specific reminder snapshot."""
+
+    id: Optional[int] = Field(default=None, primary_key=True)
+    plan_id: int = Field(foreign_key="dietplan.id", index=True)
+    template_id: Optional[int] = Field(default=None, foreign_key="remindertemplate.id", index=True)
+    title: str = Field(index=True)
+    details: str = ""
+    sort_order: int = 0
+    active: bool = True

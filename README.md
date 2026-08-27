@@ -30,8 +30,12 @@ A free, open-source meal planner for patients, nutritionists, and practice admin
 - Patient workout cards grouped by muscle group, with exact sets, repetitions, rest, equipment, and technique notes
 - Shared master exercise library with editable prescription defaults and patient-specific overrides
 - Reusable workout templates that create independent patient copies
-- Copy/move individual exercises, duplicate/reorder complete workouts, and reorder exercises
+- Copy/move individual exercises, duplicate/reorder complete workouts, reorder exercises, and save a muscle-group section as an exercise-block template
 - Clinic-wide standard reminders that stay visible without repetitive daily checkboxes
+- Patient-specific reminders that can be copied to another profile or saved as reusable templates
+- Portion-, meal-, and day-level calorie estimates with source quality shown in the patient picker, Today view, screenshot sheet, weekly planner, and PDFs
+- USDA FoodData Central master references, with explicit similar-food labels and package-label overrides for variable branded foods
+- Plain-language exercise explanations plus separate technique and patient notes on every prescription
 - SQLite locally; `DATABASE_URL` support for Neon Postgres
 - Seed breakfast rules: panela cheese is **90 g** and avocado is an optional **30 g** extra compatible with every breakfast protein
 
@@ -116,7 +120,9 @@ meal_planner/
     rules.py                    validation and generation
     planner.py                  weekly planning and groceries
     templates.py                reusable nutritionist plan templates
+    nutrition.py                calorie backfill, snapshots, and safe totals
     wellness.py                 exercise library, workouts, templates, and reminders
+  nutrition_catalog.py          source-traceable master calorie references
   master_catalog.py             searchable food identities (no global portions)
   ui/
     pages.py                    patient, nutritionist, wellness, and export pages
@@ -136,13 +142,19 @@ Every food option belongs to one patient's plan. If Patient A's breakfast chicke
 
 Generated suggestions intentionally use one full option per required group. Mixed recipes are an explicit patient choice in **Build my own**, which opens blank and shows a live selected-versus-required equivalent total for every group.
 
-The patient landing page is **Today**. It shows each planned meal as a detailed card with its formula, required groups, selected foods, portions, and exact quantities. **My week** keeps the compact seven-day planning view. **My plan** presents calorie/protein targets, the formula and full approved amount for every option, plus the patient document library. **Wellness** presents each workout as a visual prescription: exercises are grouped by muscle area and show sets, repetitions, rest, equipment, and expandable technique notes. Clinic reminders remain visible for reference without asking the patient to check the same boxes every day.
+The patient landing page is **Today**. It shows each planned meal as a detailed card with its formula, required groups, selected foods, exact quantities, estimated meal calories, and the estimated day total. **Screenshot view** includes the same calorie detail and the prescribed daily target. **My week** keeps the compact seven-day planning view. **My plan** presents calorie/protein targets, the formula and full approved amount for every option, plus the patient document library. **Wellness** presents each workout as a visual prescription: exercises are grouped by muscle area and show sets, repetitions, rest, equipment, a plain-language explanation, and separate technique or patient notes. Patient-specific reminders appear before the clinic defaults without asking the patient to check the same boxes every day.
 
 Patients can export the selected week from **Today** or **My week**. **My plan** adds separate files for planned meals, diet formulas/options, exercise/advice, groceries, and the complete plan. **Download PDF** saves a print-ready document; **Share / AirDrop** opens the native share sheet where the browser and device support file sharing. On a Mac/browser combination that does not expose the share sheet, the app downloads the PDF so it can be shared from Finder with **Share → AirDrop**.
 
 For an efficient nutritionist workflow, customize one patient plan and save it as a reusable template. A new patient receives a deep, independent copy of all meal groups, foods, ingredients, units, and baseline quantities. Open **Portion worksheet** to adjust the copied patient's complete plan in one screen, optionally scale a group by percentage, and see automatic ½, ⅓, ¼, and ⅕ quantity references before saving everything together.
 
-Open **Wellness builder** from a patient's plan to create and reorder workouts, prescribe from the master exercise library, adjust exact patient sets/repetitions/rest, and copy or move an exercise between routines. A complete workout can be duplicated or saved as a reusable template. Templates and master exercises provide fast defaults, while every assigned patient prescription is stored as an independent snapshot so later library edits cannot silently change an existing plan. Nutritionists and administrators can also maintain the standard reminders shown to all patients.
+Open **Wellness builder** from a patient's plan to create and reorder workouts, prescribe from the master exercise library, adjust exact patient sets/repetitions/rest, and copy or move an exercise between routines. A complete workout can be duplicated or saved as a reusable template. Each muscle-group section also has **Save block**, which creates a smaller exercise-block template that can be inserted into any workout on another patient's profile. Templates and master exercises provide fast defaults, while every assigned patient prescription is stored as an independent snapshot so later library edits cannot silently change an existing plan. The **Reminder center** manages patient-specific reminders, copies them to another profile, saves them as reusable templates, applies templates, and maintains clinic-wide defaults.
+
+### Calorie reference safety
+
+The master calorie catalog uses USDA FoodData Central values per 100 g and USDA gram weights for practical portions. Every saved food option records its reference, source link, and quality. Foods that only have a representative match (for example panela versus queso fresco, a cereal brand, or an unspecified white fish) are labelled as similar-food estimates. Nutritionists can replace those values with a package-label or recipe value and source note.
+
+Calories are estimates, not a substitute for a clinician's prescribed target. If even one selected food has no verified value, the app does not present the total as complete: it displays a lower-bound total plus the number of items still requiring verification. Existing planned meals retain a calorie snapshot so later master-catalog changes do not silently rewrite prior plans.
 
 Inside a patient's rule editor, **Add from master list** searches common foods by group but never supplies a universal serving. The nutritionist enters the exact full-equivalent amount for that patient. **Copy / move block** transfers a complete group such as Breakfast Protein into Lunch. If Lunch already has Protein, only missing foods are added and Lunch's existing patient-specific quantities stay unchanged.
 

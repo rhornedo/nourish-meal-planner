@@ -28,6 +28,12 @@ def _copy_rules(session: Session, source: DietPlan, target: DietPlan) -> None:
                 ingredient=option.ingredient,
                 quantity=option.quantity,
                 unit=option.unit,
+                calories_per_unit=option.calories_per_unit,
+                calorie_source=option.calorie_source,
+                calorie_source_url=option.calorie_source_url,
+                calorie_reference_food=option.calorie_reference_food,
+                calorie_quality=option.calorie_quality,
+                calorie_note=option.calorie_note,
             ))
 
 

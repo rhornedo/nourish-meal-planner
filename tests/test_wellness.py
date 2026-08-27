@@ -4,6 +4,7 @@ from meal_planner.models import (
     DietPlan,
     ExerciseCatalogItem,
     PatientGuidance,
+    PatientReminder,
     PatientWorkout,
     PatientWorkoutExercise,
     StandardReminder,
@@ -11,6 +12,9 @@ from meal_planner.models import (
 )
 from meal_planner.services.wellness import (
     add_workout_exercise,
+    apply_exercise_block_template,
+    apply_reminder_template,
+    copy_patient_reminder,
     create_workout,
     create_workout_from_template,
     deactivate_standard_reminder,
@@ -19,6 +23,9 @@ from meal_planner.services.wellness import (
     exercise_catalog,
     move_workout_exercise_position,
     save_exercise,
+    save_exercise_block_as_template,
+    save_patient_reminder,
+    save_patient_reminder_as_template,
     save_standard_reminder,
     save_workout_as_template,
     standard_reminders,
@@ -54,16 +61,18 @@ def test_patient_prescription_is_a_safe_snapshot_and_can_be_reordered(session):
     workout = create_workout(session, plan.id, "Strength A", "Monday")
     first = add_workout_exercise(session, workout.id, squat.id)
     second = add_workout_exercise(session, workout.id, row.id, 5, "6", 120, "Patient override")
+    saved_explanation = second.explanation
 
     # Updating a catalog default never silently changes an existing prescription.
     save_exercise(
         session, "Test row", "Back", "Cable", "New library cue", 2, "20", 30,
-        actor.id, row.id,
+        actor.id, row.id, explanation="A newly edited catalog explanation.",
     )
     session.refresh(second)
     assert (second.sets, second.reps, second.rest_seconds, second.notes) == (
         5, "6", 120, "Patient override"
     )
+    assert second.explanation == saved_explanation
 
     move_workout_exercise_position(session, second.id, -1)
     assert [item.id for item in workout_items(session, workout.id)] == [second.id, first.id]
@@ -99,6 +108,32 @@ def test_workouts_duplicate_transfer_and_templates_remain_independent(session):
     assert workout_items(session, applied.id)[0].sets == 5
 
 
+def test_muscle_group_block_template_can_be_applied_to_another_patient_workout(session):
+    plan = _patient_plan(session)
+    actor = _nutritionist(session)
+    press = save_exercise(
+        session, "Block press", "Chest", "Dumbbells", "Lower with control.",
+        3, "10", 75, actor.id, explanation="A horizontal dumbbell pressing exercise.",
+    )
+    fly = save_exercise(
+        session, "Block fly", "Chest", "Cable", "Keep a soft elbow.",
+        3, "12", 60, actor.id, explanation="A cable chest adduction exercise.",
+    )
+    source = create_workout(session, plan.id, "Source push")
+    add_workout_exercise(session, source.id, press.id)
+    add_workout_exercise(session, source.id, fly.id)
+    template = save_exercise_block_as_template(
+        session, source.id, "Chest", "Reusable chest block", actor.id
+    )
+
+    destination = create_workout(session, plan.id, "Destination workout")
+    created = apply_exercise_block_template(session, destination.id, template.id)
+    assert template.template_kind == "exercise_block"
+    assert [item.exercise_name for item in created] == ["Block press", "Block fly"]
+    assert created[0].explanation == "A horizontal dumbbell pressing exercise."
+    assert len(workout_items(session, source.id)) == 2
+
+
 def test_standard_reminders_are_clinic_wide_and_do_not_require_checkins(session):
     actor = _nutritionist(session)
     reminder = save_standard_reminder(
@@ -109,6 +144,34 @@ def test_standard_reminders_are_clinic_wide_and_do_not_require_checkins(session)
     deactivate_standard_reminder(session, reminder.id)
     assert reminder.id not in [item.id for item in standard_reminders(session)]
     assert session.exec(select(StandardReminder).where(StandardReminder.id == reminder.id)).one().active is False
+
+
+def test_patient_reminders_can_be_templated_and_copied_independently(session):
+    actor = _nutritionist(session)
+    plans = list(session.exec(select(DietPlan).where(
+        DietPlan.is_template == False,  # noqa: E712
+    )).all())
+    source_plan = plans[0]
+    destination = DietPlan(name="Second plan", patient_name="Second patient")
+    session.add(destination)
+    session.commit()
+    session.refresh(destination)
+
+    reminder = save_patient_reminder(
+        session, source_plan.id, "Prepare shoes", "Place training shoes by the door."
+    )
+    template = save_patient_reminder_as_template(session, reminder.id, actor.id)
+    applied = apply_reminder_template(session, destination.id, template.id)
+    copied = copy_patient_reminder(session, reminder.id, destination.id)
+
+    reminder.details = "Edited only on the source patient."
+    session.add(reminder)
+    session.commit()
+    assert applied.details == "Place training shoes by the door."
+    assert copied.details == "Place training shoes by the door."
+    assert len(session.exec(select(PatientReminder).where(
+        PatientReminder.plan_id == destination.id
+    )).all()) == 2
 
 
 def test_legacy_wellness_conversion_is_idempotent(session):
